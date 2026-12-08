@@ -18,14 +18,77 @@
     justify-content: center;
     text-align: center;
   }
-  h1, a { will-change: transform; }
+  canvas { position: fixed; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; }
+  h1, a { will-change: transform; position: relative; }
   h1 { margin: 0; font-weight: 300; font-size: clamp(2.5rem, 7vw, 5rem); letter-spacing: 0.02em; }
   a { margin-top: 1.5rem; font-size: 0.85rem; letter-spacing: 0.15em; color: rgba(232, 239, 233, 0.55); text-decoration: none; }
   a:hover, a:focus { color: rgba(232, 239, 233, 0.9); }
 </style>
 </head>
 <body>
+  <canvas id="water" aria-hidden="true"></canvas>
   <h1>UI for AI</h1>
   <a href="mailto:investors@sticky.talk?subject=Interest%20in%20Sticky.OS">Investors</a>
+<script>
+(function () {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  var cv = document.getElementById('water'), ctx = cv.getContext('2d');
+  var off = document.createElement('canvas'), octx = off.getContext('2d');
+  var CELL = 4, DAMP = 0.988, W, H, a, b, img, running = false, last = null, lastT = 0;
+  function size() {
+    cv.width = innerWidth; cv.height = innerHeight;
+    W = Math.ceil(innerWidth / CELL) + 2; H = Math.ceil(innerHeight / CELL) + 2;
+    a = new Float32Array(W * H); b = new Float32Array(W * H);
+    off.width = W; off.height = H; img = octx.createImageData(W, H);
+    ctx.clearRect(0, 0, cv.width, cv.height);
+  }
+  function poke(px, py, r, s) {
+    var cx = px / CELL + 1, cy = py / CELL + 1;
+    for (var y = Math.max(1, Math.floor(cy - r * 2)); y <= Math.min(H - 2, cy + r * 2); y++)
+      for (var x = Math.max(1, Math.floor(cx - r * 2)); x <= Math.min(W - 2, cx + r * 2); x++) {
+        var d2 = (x - cx) * (x - cx) + (y - cy) * (y - cy);
+        a[y * W + x] -= s * Math.exp(-d2 / (r * r));
+      }
+    if (!running) { running = true; requestAnimationFrame(frame); }
+  }
+  function step() {
+    for (var y = 1; y < H - 1; y++) for (var i = y * W + 1, e = y * W + W - 1; i < e; i++)
+      b[i] = ((a[i - 1] + a[i + 1] + a[i - W] + a[i + W]) * 0.5 - b[i]) * DAMP;
+    var t = a; a = b; b = t;
+  }
+  function draw() {
+    var d = img.data, energy = 0;
+    for (var y = 1; y < H - 1; y++) for (var i = y * W + 1, e = y * W + W - 1; i < e; i++) {
+      var s = (a[i - 1] - a[i + 1]) + (a[i - W] - a[i + W]), p = i * 4;
+      energy += s < 0 ? -s : s;
+      if (s > 0) { d[p] = 150; d[p + 1] = 172; d[p + 2] = 146; d[p + 3] = s * 70 > 90 ? 90 : s * 70; }
+      else { d[p] = 0; d[p + 1] = 0; d[p + 2] = 0; d[p + 3] = -s * 110 > 140 ? 140 : -s * 110; }
+    }
+    octx.putImageData(img, 0, 0);
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    ctx.drawImage(off, 1, 1, W - 2, H - 2, 0, 0, (W - 2) * CELL, (H - 2) * CELL);
+    return energy / (W * H);
+  }
+  function frame(t) {
+    if (t - lastT < 14) { requestAnimationFrame(frame); return; }
+    lastT = t; step();
+    if (draw() < 0.00015) { running = false; a.fill(0); b.fill(0); ctx.clearRect(0, 0, cv.width, cv.height); return; }
+    requestAnimationFrame(frame);
+  }
+  addEventListener('pointermove', function (e) {
+    var x = e.clientX, y = e.clientY;
+    if (last) {
+      var dx = x - last.x, dy = y - last.y, dist = Math.sqrt(dx * dx + dy * dy);
+      var n = Math.max(1, Math.round(dist / CELL)), s = Math.min(dist, 24) / 24 * 0.9 / Math.sqrt(n);
+      for (var k = 1; k <= n; k++) poke(last.x + dx * k / n, last.y + dy * k / n, 2.2, s);
+    }
+    last = { x: x, y: y };
+  }, { passive: true });
+  addEventListener('pointerdown', function (e) { poke(e.clientX, e.clientY, 3.5, 9); last = { x: e.clientX, y: e.clientY }; }, { passive: true });
+  addEventListener('pointerleave', function () { last = null; });
+  addEventListener('resize', size);
+  size();
+})();
+</script>
 </body>
 </html>
