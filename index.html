@@ -41,7 +41,8 @@
   for (i = 0; i < 256; i++) P[i] = i;
   for (i = 255; i > 0; i--) { var j = (Math.sin(i * 12.9898) * 43758.5453 % 1 + 1) % 1 * (i + 1) | 0, k = P[i]; P[i] = P[j]; P[j] = k; }
   for (i = 0; i < 256; i++) P[i + 256] = P[i];
-  function ci(t) { return 0.5 - 0.5 * Math.cos(t * Math.PI); }
+  var CI = new Float32Array(1025); for (i = 0; i < 1025; i++) CI[i] = 0.5 - 0.5 * Math.cos(i / 1024 * Math.PI);
+  function ci(t) { return CI[t * 1024 | 0]; }
   function vn(x, y, z) { /* value noise, cosine interpolation */
     var X = Math.floor(x), Y = Math.floor(y), Z = Math.floor(z);
     var u = ci(x - X), v = ci(y - Y), s = ci(z - Z);
@@ -139,8 +140,8 @@
 
     for (var n = 0; n < N; n++) {
       var x = px[n], y = py[n], nx = x / S, ny = y / S;
-      var vx = (psi(nx, ny + e) - psi(nx, ny - e)) / (2 * e) * sCurl + flow * (0.6 + sd[n] * 0.8);
-      var vy = -(psi(nx + e, ny) - psi(nx - e, ny)) / (2 * e) * sCurl;
+      var p0 = psi(nx, ny), vx = (psi(nx, ny + e) - p0) / e * sCurl + flow * (0.6 + sd[n] * 0.8);
+      var vy = -(psi(nx + e, ny) - p0) / e * sCurl;
       var dx = x - sx, dy = y - sy, r2 = dx * dx + dy * dy;
       if (r2 < 160000) {
         var inv = 1 / Math.pow(r2 + e2, 1.5);
