@@ -27,203 +27,148 @@
 </style>
 </head>
 <body>
-  <canvas id="river" aria-hidden="true"></canvas>
-<h1>UI for AI</h1>
-<a href="mailto:investors@sticky.talk?subject=Interest%20in%20Sticky.OS">Investors</a>
+  <canvas id="water" aria-hidden="true"></canvas>
+  <h1>UI for AI</h1>
+  <a href="mailto:investors@sticky.talk?subject=Interest%20in%20Sticky.OS">Investors</a>
 <script>
 (function () {
-  /* The living river: v = base_flow + grad(obstacles) + curl(psi); p += v * dt */
-  var cv = document.getElementById('river'), ctx = cv.getContext('2d');
-  var h1 = document.querySelector('h1');
-  var DPR = Math.min(window.devicePixelRatio || 1, 2), w, h, S, N, px, py, sd, pvx, pvy;
-  var OA = [0.60, 0.25, 0.10, 0.05], OF = [2.0, 4.5, 10.0, 20.0], OR = [0.08, 0.15, 0.30, 0.50], OP = [0, 17.3, 43.1, 71.7];
-  var P = new Uint8Array(512), i;
-  for (i = 0; i < 256; i++) P[i] = i;
-  for (i = 255; i > 0; i--) { var j = (Math.sin(i * 12.9898) * 43758.5453 % 1 + 1) % 1 * (i + 1) | 0, k = P[i]; P[i] = P[j]; P[j] = k; }
-  for (i = 0; i < 256; i++) P[i + 256] = P[i];
-  var CI = new Float32Array(1025); for (i = 0; i < 1025; i++) CI[i] = 0.5 - 0.5 * Math.cos(i / 1024 * Math.PI);
-  function ci(t) { return CI[t * 1024 | 0]; }
-  function vn(x, y, z) { /* value noise, cosine interpolation */
-    var X = Math.floor(x), Y = Math.floor(y), Z = Math.floor(z);
-    var u = ci(x - X), v = ci(y - Y), s = ci(z - Z);
-    X &= 255; Y &= 255; Z &= 255;
-    var A = P[X] + Y, B = P[X + 1] + Y, a0 = P[A] + Z, a1 = P[A + 1] + Z, b0 = P[B] + Z, b1 = P[B + 1] + Z;
-    var n00 = P[a0] + (P[b0] - P[a0]) * u, n10 = P[a1] + (P[b1] - P[a1]) * u;
-    var n01 = P[a0 + 1] + (P[b0 + 1] - P[a0 + 1]) * u, n11 = P[a1 + 1] + (P[b1 + 1] - P[a1 + 1]) * u;
-    var lo = n00 + (n10 - n00) * v, hi = n01 + (n11 - n01) * v;
-    return (lo + (hi - lo) * s) / 255;
-  }
-  var time = 0, fine = 0;
-  function psi(x, y) {
-    var s = OA[0] * vn(x * OF[0], y * OF[0], time * OR[0] + OP[0])
-          + OA[1] * vn(x * OF[1], y * OF[1], time * OR[1] + OP[1])
-          + OA[2] * vn(x * OF[2], y * OF[2], time * OR[2] + OP[2]);
-    if (fine > 0.02) s += OA[3] * fine * 2 * vn(x * OF[3], y * OF[3], time * OR[3] + OP[3]);
-    return s;
-  }
-
-  /* drivers: arousal and valence, 0..1 */
-  var arousal = 0.08, valence = 0.5, G = 0;
-  var mx = -9, my = -9, mvx = 0, mvy = 0, mAmp = 0, mOn = false, drop = 0, mEnergy = 0, lastMove = 0;
-  var tx = 0, ty = 0, trx = 1, try_ = 1;
-
-  function size() {
-    w = innerWidth; h = innerHeight; S = Math.min(w, h);
-    cv.width = w * DPR; cv.height = h * DPR;
-    N = Math.max(4000, Math.min(20000, (w * h / 70) | 0));
-    px = new Float32Array(N); py = new Float32Array(N); sd = new Float32Array(N); pvx = new Float32Array(N); pvy = new Float32Array(N);
-    for (var n = 0; n < N; n++) { px[n] = Math.random() * w; py[n] = Math.random() * h; sd[n] = Math.random(); }
-    var r = h1.getBoundingClientRect();
-    tx = r.left + r.width / 2; ty = r.top + r.height / 2; trx = r.width / 2 + 30; try_ = r.height / 2 + 26;
-  }
-
+  var cv = document.getElementById('water'), ctx = cv.getContext('2d');
+  var off = document.createElement('canvas'), octx = off.getContext('2d');
+  var gl = document.createElement('canvas'), glow = gl.getContext('2d');
+  var CELL = 4, DAMP = 0.988, Q = Math.SQRT1_2, W, H, a, b, img;
+  var running = false, last = null, lastT = 0, letters = [];
   var SAGE = [8, 9, 7], BLACK = [0, 0, 0], NAVY = [6, 8, 16], MAROON = [16, 6, 7];
   var A_SAGE = [150, 172, 146], A_GOLD = [226, 186, 72], A_ROSE = [226, 150, 128];
-  var wB = 0, wN = 0, wM = 0, sx = -9, sy = -9, seen = false, Q = Math.SQRT1_2;
+  var wB = 0, wN = 0, wM = 0, AR = 150, AG = 172, AB = 146, RB = new Uint8Array(360 * 3);
+  for (var d = 0; d < 360; d++) {
+    var f = function (n) { var k = (n + d / 30) % 12; return 0.62 - 0.38 * Math.max(-1, Math.min(k - 3, 9 - k, 1)); };
+    RB[d * 3] = f(0) * 255; RB[d * 3 + 1] = f(8) * 255; RB[d * 3 + 2] = f(4) * 255;
+  }
+  function size() {
+    var w = innerWidth, h = innerHeight;
+    cv.width = w; cv.height = h;
+    W = Math.ceil(w / CELL) + 2; H = Math.ceil(h / CELL) + 2;
+    a = new Float32Array(W * H); b = new Float32Array(W * H);
+    off.width = W; off.height = H; img = octx.createImageData(W, H);
+    gl.width = Math.ceil(W / 3); gl.height = Math.ceil(H / 3);
+    ctx.clearRect(0, 0, w, h);
+    place();
+  }
+  function split(el) {
+    var t = el.textContent; el.setAttribute('aria-label', t); el.textContent = '';
+    for (var k = 0; k < t.length; k++) {
+      var s = document.createElement('span'); s.textContent = t[k]; s.setAttribute('aria-hidden', 'true');
+      el.appendChild(s); letters.push({ el: s, i: 0 });
+    }
+  }
+  function place() {
+    var k, r, x, y;
+    for (k = 0; k < letters.length; k++) letters[k].el.style.transform = '';
+    for (k = 0; k < letters.length; k++) {
+      r = letters[k].el.getBoundingClientRect();
+      x = Math.min(W - 3, Math.max(2, Math.round((r.left + r.width / 2) / CELL) + 1));
+      y = Math.min(H - 3, Math.max(2, Math.round((r.top + r.height / 2) / CELL) + 1));
+      letters[k].i = y * W + x;
+    }
+  }
+  function sway(on, t) {
+    var spin = (t || 0) * 0.05;
+    for (var k = 0; k < letters.length; k++) {
+      var L = letters[k], i = L.i, st = L.el.style;
+      if (!on) { st.transform = ''; st.color = ''; st.textShadow = ''; continue; }
+      var gx = (a[i - 2] - a[i + 2]) * 6, gy = (a[i - 2 * W] - a[i + 2 * W]) * 6;
+      var m = (Math.abs(gx) + Math.abs(gy)) * 0.42; if (m > 1) m = 1;
+      gx = gx > 4 ? 4 : gx < -4 ? -4 : gx; gy = gy > 4 ? 4 : gy < -4 ? -4 : gy;
+      var sc = 1 + Math.max(-0.08, Math.min(0.08, a[i] * 0.04));
+      st.transform = 'translate(' + gx.toFixed(2) + 'px,' + gy.toFixed(2) + 'px) rotate(' + (gx * 0.4).toFixed(2) + 'deg) scale(' + sc.toFixed(3) + ')';
+      if (m < 0.03) { st.color = ''; st.textShadow = ''; continue; }
+      var r = AR, g = AG, bl = AB;
+      if (wB > 0.01) { var q = ((k * 47 + spin) % 360 | 0) * 3; r += RB[q] * wB; g += RB[q + 1] * wB; bl += RB[q + 2] * wB; }
+      r = Math.min(255, r) | 0; g = Math.min(255, g) | 0; bl = Math.min(255, bl) | 0;
+      var mix = m * 0.55;
+      st.color = 'rgb(' + (232 + (r - 232) * mix | 0) + ',' + (239 + (g - 239) * mix | 0) + ',' + (233 + (bl - 233) * mix | 0) + ')';
+      st.textShadow = '0 0 ' + (4 + 12 * m).toFixed(1) + 'px rgba(' + r + ',' + g + ',' + bl + ',' + (m * 0.5).toFixed(2) + ')';
+    }
+  }
   function near(nx, ny, cx, cy) {
     var c = 1 - Math.sqrt((nx - cx) * (nx - cx) + (ny - cy) * (ny - cy)) / Q;
     return c <= 0 ? 0 : c * c * (3 - 2 * c);
   }
-  function tint() {
-    var nx = sx / w, ny = sy / h, k = mAmp;
-    wB = near(nx, ny, 1, 0) * k; wN = near(nx, ny, 1, 1) * k; wM = near(nx, ny, 0, 1) * k;
+  function tint(x, y) {
+    var nx = x / innerWidth, ny = y / innerHeight;
+    wB = near(nx, ny, 1, 0); wN = near(nx, ny, 1, 1); wM = near(nx, ny, 0, 1);
     var w0 = Math.max(0, 1 - wB - wN - wM), c = [0, 0, 0];
-    for (var i = 0; i < 3; i++) c[i] = Math.round(SAGE[i] * w0 + BLACK[i] * wB + NAVY[i] * wN + MAROON[i] * wM);
+    for (var k = 0; k < 3; k++) c[k] = Math.round(SAGE[k] * w0 + BLACK[k] * wB + NAVY[k] * wN + MAROON[k] * wM);
     document.documentElement.style.backgroundColor = 'rgb(' + c[0] + ',' + c[1] + ',' + c[2] + ')';
   }
-  function hue(d, o) { var kk = (o + d / 30) % 12, a = 0.5 - 0.5 * Math.max(-1, Math.min(kk - 3, 9 - kk, 1)); return a * 255; }
-  function col(q, lum, al) {
-    var w0 = Math.max(0, 1 - wB - wN - wM);
-    var r = A_SAGE[0] * w0 + A_GOLD[0] * wN + A_ROSE[0] * wM, g = A_SAGE[1] * w0 + A_GOLD[1] * wN + A_ROSE[1] * wM, b = A_SAGE[2] * w0 + A_GOLD[2] * wN + A_ROSE[2] * wM;
-    if (wB > 0.01) { var d = ((q >> 1) * 97 + time * 14) % 360; r += hue(d, 0) * wB; g += hue(d, 8) * wB; b += hue(d, 4) * wB; }
-    lum *= 0.6 + valence * 0.8;
-    r += (255 - r) * lum * 0.35; g += (255 - g) * lum * 0.3; b += (255 - b) * lum * 0.25;
-    return 'rgba(' + (r | 0) + ',' + (g | 0) + ',' + (b | 0) + ',' + al.toFixed(3) + ')';
+  function poke(px, py, r, s) {
+    var cx = px / CELL + 1, cy = py / CELL + 1;
+    for (var y = Math.max(1, Math.floor(cy - r * 2)); y <= Math.min(H - 2, cy + r * 2); y++)
+      for (var x = Math.max(1, Math.floor(cx - r * 2)); x <= Math.min(W - 2, cx + r * 2); x++) {
+        var d2 = (x - cx) * (x - cx) + (y - cy) * (y - cy);
+        a[y * W + x] -= s * Math.exp(-d2 / (r * r));
+      }
+    if (!running) { running = true; requestAnimationFrame(frame); }
   }
-
-  var last = 0, B = 8, paths = [];
+  function step() {
+    for (var y = 1; y < H - 1; y++) for (var i = y * W + 1, e = y * W + W - 1; i < e; i++)
+      b[i] = ((a[i - 1] + a[i + 1] + a[i - W] + a[i + W]) * 0.5 - b[i]) * DAMP;
+    var t = a; a = b; b = t;
+  }
+  function draw(t) {
+    var d = img.data, energy = 0, w0 = Math.max(0, 1 - wB - wN - wM);
+    var fr = A_SAGE[0] * w0 + A_GOLD[0] * wN + A_ROSE[0] * wM;
+    var fg = A_SAGE[1] * w0 + A_GOLD[1] * wN + A_ROSE[1] * wM;
+    var fb = A_SAGE[2] * w0 + A_GOLD[2] * wN + A_ROSE[2] * wM;
+    var spin = t * 0.05;
+    AR = fr; AG = fg; AB = fb;
+    for (var y = 1; y < H - 1; y++) for (var x = 1, i = y * W + 1; x < W - 1; x++, i++) {
+      var s = (a[i - 1] - a[i + 1]) + (a[i - W] - a[i + W]), p = i * 4;
+      energy += s < 0 ? -s : s;
+      if (s > 0) {
+        var al = s * 90; if (al > 130) al = 130;
+        var hot = al / 130; hot = hot * hot * 0.25;
+        var r = fr, g = fg, bl = fb;
+        if (wB > 0.01) { var q = ((x * 3 + y * 5 + spin + s * 300) % 360 | 0) * 3; r += RB[q] * wB; g += RB[q + 1] * wB; bl += RB[q + 2] * wB; }
+        d[p] = r + (255 - r) * hot; d[p + 1] = g + (255 - g) * hot; d[p + 2] = bl + (255 - bl) * hot; d[p + 3] = al;
+      } else { d[p] = 0; d[p + 1] = 0; d[p + 2] = 0; d[p + 3] = -s * 110 > 140 ? 140 : -s * 110; }
+    }
+    octx.putImageData(img, 0, 0);
+    glow.clearRect(0, 0, gl.width, gl.height); glow.drawImage(off, 0, 0, gl.width, gl.height);
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(off, -CELL, -CELL, W * CELL, H * CELL);
+    ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = 0.35;
+    ctx.drawImage(gl, -CELL, -CELL, W * CELL, H * CELL);
+    ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+    return energy / (W * H);
+  }
   function frame(t) {
+    if (t - lastT < 14) { requestAnimationFrame(frame); return; }
+    lastT = t; step();
+    if (draw(t) < 0.00015) {
+      running = false; a.fill(0); b.fill(0);
+      ctx.clearRect(0, 0, cv.width, cv.height); sway(false); return;
+    }
+    sway(true, t);
     requestAnimationFrame(frame);
-    var dt = Math.min(0.05, (t - last) / 1000 || 0.016); last = t;
-    listen(dt);
-    mEnergy *= Math.pow(0.25, dt);
-    var aT = Math.min(1, 0.08 + mEnergy * 0.5 + vA), vT = micOn ? vV : 0.5;
-    arousal += (aT - arousal) * Math.min(1, dt * 2.5);
-    valence += (vT - valence) * Math.min(1, dt * 1.5);
-    G += (Math.min(1, vA * 1.4) - G) * Math.min(1, dt / 2.0);
-    fine = Math.max(0, 0.5 - valence) * 2;
-    time += dt * (1 + arousal * 2);
-    mAmp += ((mOn ? 1 : 0) - mAmp) * Math.min(1, dt * 5);
-    drop *= Math.pow(0.02, dt);
-    if (mOn) {
-      if (!seen) { sx = mx; sy = my; seen = true; }
-      var ox = sx, oy = sy, ks = Math.min(1, dt * 9);
-      sx += (mx - sx) * ks; sy += (my - sy) * ks;
-      var kv = Math.min(1, dt * 8);
-      mvx += ((sx - ox) / dt - mvx) * kv; mvy += ((sy - oy) / dt - mvy) * kv;
-    } else { mvx *= Math.pow(0.02, dt); mvy *= Math.pow(0.02, dt); }
-    tint();
-    var ki = Math.min(1, dt * 7), vmax = 0.9 * S;
-
-    var sCurl = (0.04 + 0.08 * arousal + 0.06 * fine) * S * 0.75;
-    var flow = -G * (0.001 + arousal * 0.15) * S;
-    var e = 0.004, cA = 0.0007 * mAmp * S * S * S, e2 = 0.06 * S * 0.06 * S, sig = 0.13 * S, sig2 = sig * sig;
-    var dA = drop * 0.004 * S * S * S;
-
-    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
-    ctx.globalCompositeOperation = 'destination-out';
-    ctx.fillStyle = 'rgba(0,0,0,' + (0.06 + arousal * 0.05).toFixed(3) + ')';
-    ctx.fillRect(0, 0, w, h);
-    ctx.globalCompositeOperation = 'lighter';
-    ctx.lineWidth = 1; ctx.lineCap = 'round';
-    for (var q = 0; q < B; q++) paths[q] = new Path2D();
-
-    for (var n = 0; n < N; n++) {
-      var x = px[n], y = py[n], nx = x / S, ny = y / S;
-      var p0 = psi(nx, ny), vx = (psi(nx, ny + e) - p0) / e * sCurl + flow * (0.6 + sd[n] * 0.8);
-      var vy = -(psi(nx + e, ny) - p0) / e * sCurl;
-      var dx = x - sx, dy = y - sy, r2 = dx * dx + dy * dy;
-      if (r2 < 160000) {
-        var inv = 1 / Math.pow(r2 + e2, 1.5);
-        vx += dx * inv * (cA + dA); vy += dy * inv * (cA + dA);
-        var gdrag = Math.exp(-r2 / sig2) * 0.55 * mAmp;
-        vx += mvx * gdrag; vy += mvy * gdrag;
-      }
-      var ex = (x - tx) / trx, ey = (y - ty) / try_, qd = ex * ex + ey * ey;
-      if (qd < 3) { var f = (1 - qd / 3); f = f * f * 0.11 * S; var gl = Math.sqrt(ex * ex / (trx * trx) + ey * ey / (try_ * try_)) || 1; vx += f * ex / trx / gl; vy += f * ey / try_ / gl; }
-      vx = pvx[n] += (vx - pvx[n]) * ki; vy = pvy[n] += (vy - pvy[n]) * ki;
-      var sp = Math.sqrt(vx * vx + vy * vy);
-      if (sp > vmax) { vx *= vmax / sp; vy *= vmax / sp; sp = vmax; }
-      var x2 = x + vx * dt, y2 = y + vy * dt;
-      var b = ((sd[n] * 4 | 0) << 1) + (sp / S * 9 + sd[n] * 4 % 1 > 0.6 ? 1 : 0);
-      paths[b].moveTo(x, y); paths[b].lineTo(x2 + 0.01, y2 + 0.01);
-      if (x2 < 0) x2 += w; else if (x2 >= w) x2 -= w;
-      if (y2 < 0) y2 += h; else if (y2 >= h) y2 -= h;
-      px[n] = x2; py[n] = y2;
-    }
-    for (q = 0; q < B; q++) {
-      var lum = q & 1;
-      ctx.strokeStyle = col(q, lum, 0.13 + lum * 0.27 + arousal * 0.12);
-      ctx.stroke(paths[q]);
-    }
   }
-
-  function move(e) {
-    var now = performance.now(), d = Math.max(8, now - lastMove) / 1000;
-    if (mOn && now - lastMove < 120) {
-      var ux = (e.clientX - mx) / d, uy = (e.clientY - my) / d;
-      mEnergy = Math.min(1, mEnergy + Math.sqrt(ux * ux + uy * uy) / S * 0.03);
+  addEventListener('pointermove', function (e) {
+    var x = e.clientX, y = e.clientY;
+    tint(x, y);
+    if (last) {
+      var dx = x - last.x, dy = y - last.y, dist = Math.sqrt(dx * dx + dy * dy);
+      var n = Math.max(1, Math.round(dist / CELL)), s = Math.min(dist, 24) / 24 * 0.9 / Math.sqrt(n);
+      for (var k = 1; k <= n; k++) poke(last.x + dx * k / n, last.y + dy * k / n, 2.2, s);
     }
-    mx = e.clientX; my = e.clientY; mOn = true; lastMove = now;
-  }
-  addEventListener('pointermove', move, { passive: true });
-  addEventListener('pointerdown', function (e) { move(e); drop = 1; mEnergy = Math.min(1, mEnergy + 0.35); wake(); }, { passive: true });
-  document.documentElement.addEventListener('pointerleave', function () { mOn = false; });
+    last = { x: x, y: y };
+  }, { passive: true });
+  addEventListener('pointerdown', function (e) { tint(e.clientX, e.clientY); poke(e.clientX, e.clientY, 3.5, 9); last = { x: e.clientX, y: e.clientY }; }, { passive: true });
+  addEventListener('pointerleave', function () { last = null; });
   addEventListener('resize', size);
-
-  /* voice: tone only (loudness, pitch, brightness). Nothing is recorded or sent anywhere. */
-  var micOn = false, vA = 0, vV = 0.5, ac, an, tb, fb, tick = 0, f0m = 0, f0v = 0, f0 = 0;
-  function wake() { if (ac && ac.state === 'suspended') ac.resume(); }
-  function mic() {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
-    navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } }).then(function (st) {
-      ac = new (window.AudioContext || window.webkitAudioContext)();
-      an = ac.createAnalyser(); an.fftSize = 2048; an.smoothingTimeConstant = 0.6;
-      ac.createMediaStreamSource(st).connect(an);
-      tb = new Float32Array(2048); fb = new Uint8Array(1024); micOn = true;
-    }).catch(function () {});
-  }
-  function listen(dt) {
-    if (!micOn || ac.state !== 'running') { vA *= 0.95; return; }
-    an.getFloatTimeDomainData(tb);
-    var s = 0, n;
-    for (n = 0; n < 2048; n++) s += tb[n] * tb[n];
-    var rms = Math.sqrt(s / 2048), level = Math.max(0, Math.min(1, (20 * Math.log(rms + 1e-7) / Math.LN10 + 55) / 40));
-    var voiced = level > 0.18;
-    if (voiced && (tick++ % 3) === 0) {
-      var sr = ac.sampleRate, lo = sr / 420 | 0, hi = Math.min(1000, sr / 75 | 0), best = 0, bl = 0, z = 0;
-      for (n = 0; n < 1024; n++) z += tb[n] * tb[n];
-      for (var l = lo; l < hi; l += 2) { var c = 0; for (n = 0; n < 1024; n += 2) c += tb[n] * tb[n + l]; if (c > best) { best = c; bl = l; } }
-      if (bl && best * 2 / (z + 1e-9) > 0.45) {
-        var f = sr / bl; f0 = f0 ? f0 + (f - f0) * 0.4 : f;
-        f0m = f0m ? f0m + (f0 - f0m) * 0.01 : f0;
-        var dev = Math.log(f0 / f0m) / Math.LN2;
-        f0v += (Math.abs(dev) - f0v) * 0.08;
-        an.getByteFrequencyData(fb);
-        var num = 0, den = 0; for (n = 2; n < 400; n++) { num += n * fb[n]; den += fb[n]; }
-        var bright = den ? Math.min(1, (num / den) / 120) : 0.4;
-        var vt = 0.5 + dev * 0.7 + (f0v - 0.12) * 0.9 + (bright - 0.45) * 0.35;
-        vV += (Math.max(0, Math.min(1, vt)) - vV) * 0.12;
-      }
-    }
-    var aT = voiced ? Math.min(1, level * 0.75 + f0v * 1.2) : 0;
-    vA += (aT - vA) * Math.min(1, dt * (aT > vA ? 6 : 1.2));
-    if (!voiced) vV += (0.5 - vV) * Math.min(1, dt * 0.3);
-  }
-
-  size(); mic();
-  requestAnimationFrame(frame);
-  if (document.fonts && document.fonts.ready) document.fonts.ready.then(size);
+  split(document.querySelector('h1')); split(document.querySelector('a'));
+  size();
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(place);
 })();
 </script>
 </body>
