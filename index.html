@@ -34,11 +34,12 @@
 (function () {
   var cv = document.getElementById('water'), ctx = cv.getContext('2d');
   var off = document.createElement('canvas'), octx = off.getContext('2d');
+  var gl = document.createElement('canvas'), glow = gl.getContext('2d'), G;
   var CELL = 4, DAMP = 0.988, S = 6, Q = Math.SQRT1_2, W, H, N, a, b, img, map, jx, jy, ph, hue;
   var running = false, last = null, lastT = 0, letters = [];
   var SAGE = [8, 9, 7], BLACK = [0, 0, 0], NAVY = [6, 8, 16], MAROON = [16, 6, 7];
   var A_SAGE = [150, 172, 146], A_GOLD = [226, 186, 72], A_ROSE = [226, 150, 128];
-  var wB = 0, wN = 0, wM = 0, RB = new Uint8Array(360 * 3);
+  var wB = 0, wN = 0, wM = 0, AR = 150, AG = 172, AB = 146, RB = new Uint8Array(360 * 3);
   for (var d = 0; d < 360; d++) {
     var f = function (n) { var k = (n + d / 30) % 12; return 0.62 - 0.38 * Math.max(-1, Math.min(k - 3, 9 - k, 1)); };
     RB[d * 3] = f(0) * 255; RB[d * 3 + 1] = f(8) * 255; RB[d * 3 + 2] = f(4) * 255;
@@ -49,7 +50,7 @@
     W = Math.ceil(w / CELL) + 2; H = Math.ceil(h / CELL) + 2;
     a = new Float32Array(W * H); b = new Float32Array(W * H);
     N = Math.ceil((w + h) * Q / S) + 2;
-    off.width = N; off.height = N; img = octx.createImageData(N, N);
+    off.width = N; off.height = N; G = Math.ceil(N / 3); gl.width = G; gl.height = G; img = octx.createImageData(N, N);
     map = new Int32Array(N * N); jx = new Float32Array(N * N); jy = new Float32Array(N * N);
     ph = new Float32Array(N * N); hue = new Uint16Array(N * N);
     for (v = 0; v < N; v++) for (u = 0; u < N; u++) {
@@ -80,13 +81,23 @@
       letters[k].i = y * W + x;
     }
   }
-  function sway(on) {
+  function sway(on, t) {
+    var spin = (t || 0) * 0.05;
     for (var k = 0; k < letters.length; k++) {
-      var L = letters[k], i = L.i;
-      if (!on) { L.el.style.transform = ''; continue; }
+      var L = letters[k], i = L.i, st = L.el.style;
+      if (!on) { st.transform = ''; st.color = ''; st.textShadow = ''; continue; }
       var gx = (a[i - 2] - a[i + 2]) * 6, gy = (a[i - 2 * W] - a[i + 2 * W]) * 6;
+      var m = (Math.abs(gx) + Math.abs(gy)) * 0.42; if (m > 1) m = 1;
       gx = gx > 4 ? 4 : gx < -4 ? -4 : gx; gy = gy > 4 ? 4 : gy < -4 ? -4 : gy;
-      L.el.style.transform = 'translate(' + gx.toFixed(2) + 'px,' + gy.toFixed(2) + 'px) rotate(' + (gx * 0.4).toFixed(2) + 'deg)';
+      var sc = 1 + Math.max(-0.08, Math.min(0.08, a[i] * 0.04));
+      st.transform = 'translate(' + gx.toFixed(2) + 'px,' + gy.toFixed(2) + 'px) rotate(' + (gx * 0.4).toFixed(2) + 'deg) scale(' + sc.toFixed(3) + ')';
+      if (m < 0.03) { st.color = ''; st.textShadow = ''; continue; }
+      var r = AR, g = AG, bl = AB;
+      if (wB > 0.01) { var q = ((k * 47 + spin) % 360 | 0) * 3; r += RB[q] * wB; g += RB[q + 1] * wB; bl += RB[q + 2] * wB; }
+      r = Math.min(255, r) | 0; g = Math.min(255, g) | 0; bl = Math.min(255, bl) | 0;
+      var mix = m * 0.85;
+      st.color = 'rgb(' + (232 + (r - 232) * mix | 0) + ',' + (239 + (g - 239) * mix | 0) + ',' + (233 + (bl - 233) * mix | 0) + ')';
+      st.textShadow = '0 0 ' + (4 + 12 * m).toFixed(1) + 'px rgba(' + r + ',' + g + ',' + bl + ',' + m.toFixed(2) + ')';
     }
   }
   function near(nx, ny, cx, cy) {
@@ -120,6 +131,7 @@
     var fg = A_SAGE[1] * w0 + A_GOLD[1] * wN + A_ROSE[1] * wM;
     var fb = A_SAGE[2] * w0 + A_GOLD[2] * wN + A_ROSE[2] * wM;
     var spin = t * 0.05, tw = t * 0.004;
+    AR = fr; AG = fg; AB = fb;
     for (var k = 0, n = N * N; k < n; k++) {
       var i = map[k]; if (i < 0) continue;
       var gx = a[i - 1] - a[i + 1], gy = a[i - W] - a[i + W], p = k * 4;
@@ -127,17 +139,22 @@
       var lit = gx * jx[k] + gy * jy[k];
       if (lit <= 0.004) { d[p + 3] = 0; continue; }
       var g = 0.5 + 0.5 * Math.sin(tw + ph[k]); g = 0.3 + 0.9 * g * g * g;
-      var al = lit * 150 * g; if (al > 190) al = 190;
-      if (wB > 0.01) {
-        var q = ((hue[k] + spin + lit * 400) % 360 | 0) * 3;
-        d[p] = fr + RB[q] * wB; d[p + 1] = fg + RB[q + 1] * wB; d[p + 2] = fb + RB[q + 2] * wB;
-      } else { d[p] = fr; d[p + 1] = fg; d[p + 2] = fb; }
+      var al = lit * 230 * g; if (al > 255) al = 255;
+      var hot = al / 255; hot = hot * hot * 0.75;
+      var r = fr, gg = fg, bb = fb;
+      if (wB > 0.01) { var q = ((hue[k] + spin + lit * 400) % 360 | 0) * 3; r += RB[q] * wB; gg += RB[q + 1] * wB; bb += RB[q + 2] * wB; }
+      d[p] = r + (255 - r) * hot; d[p + 1] = gg + (255 - gg) * hot; d[p + 2] = bb + (255 - bb) * hot;
       d[p + 3] = al;
     }
     octx.putImageData(img, 0, 0);
     ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, cv.width, cv.height);
     ctx.translate(cv.width / 2, cv.height / 2); ctx.rotate(Math.PI / 4); ctx.scale(S, S); ctx.translate(-N / 2, -N / 2);
-    ctx.imageSmoothingEnabled = false; ctx.drawImage(off, 0, 0);
+    glow.clearRect(0, 0, G, G); glow.drawImage(off, 0, 0, G, G);
+    ctx.imageSmoothingEnabled = true; ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = 0.85; ctx.drawImage(gl, 0, 0, N, N);
+    ctx.globalAlpha = 0.7; ctx.drawImage(off, 0, 0);
+    ctx.globalAlpha = 1; ctx.imageSmoothingEnabled = false; ctx.drawImage(off, 0, 0);
+    ctx.globalCompositeOperation = 'source-over';
     return energy / count;
   }
   function frame(t) {
@@ -147,7 +164,7 @@
       running = false; a.fill(0); b.fill(0);
       ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, cv.width, cv.height); sway(false); return;
     }
-    sway(true);
+    sway(true, t);
     requestAnimationFrame(frame);
   }
   addEventListener('pointermove', function (e) {
