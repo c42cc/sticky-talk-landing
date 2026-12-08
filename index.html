@@ -64,9 +64,9 @@
     for (var k = 0; k < letters.length; k++) {
       var L = letters[k], i = L.i;
       if (!on) { L.el.style.transform = ''; continue; }
-      var gx = (a[i - 2] - a[i + 2]) * 9, gy = (a[i - 2 * W] - a[i + 2 * W]) * 9;
-      gx = gx > 7 ? 7 : gx < -7 ? -7 : gx; gy = gy > 7 ? 7 : gy < -7 ? -7 : gy;
-      L.el.style.transform = 'translate(' + gx.toFixed(2) + 'px,' + gy.toFixed(2) + 'px) rotate(' + (gx * 0.6).toFixed(2) + 'deg)';
+      var gx = (a[i - 2] - a[i + 2]) * 6, gy = (a[i - 2 * W] - a[i + 2 * W]) * 6;
+      gx = gx > 4 ? 4 : gx < -4 ? -4 : gx; gy = gy > 4 ? 4 : gy < -4 ? -4 : gy;
+      L.el.style.transform = 'translate(' + gx.toFixed(2) + 'px,' + gy.toFixed(2) + 'px) rotate(' + (gx * 0.4).toFixed(2) + 'deg)';
     }
   }
   function poke(px, py, r, s) {
