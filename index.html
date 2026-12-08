@@ -34,8 +34,8 @@
 (function () {
   var cv = document.getElementById('water'), ctx = cv.getContext('2d');
   var off = document.createElement('canvas'), octx = off.getContext('2d');
-  var gl = document.createElement('canvas'), glow = gl.getContext('2d'), G;
-  var CELL = 4, DAMP = 0.988, S = 6, Q = Math.SQRT1_2, W, H, N, a, b, img, map, jx, jy, ph, hue;
+  var gl = document.createElement('canvas'), glow = gl.getContext('2d');
+  var CELL = 4, DAMP = 0.988, Q = Math.SQRT1_2, W, H, a, b, img;
   var running = false, last = null, lastT = 0, letters = [];
   var SAGE = [8, 9, 7], BLACK = [0, 0, 0], NAVY = [6, 8, 16], MAROON = [16, 6, 7];
   var A_SAGE = [150, 172, 146], A_GOLD = [226, 186, 72], A_ROSE = [226, 150, 128];
@@ -45,23 +45,13 @@
     RB[d * 3] = f(0) * 255; RB[d * 3 + 1] = f(8) * 255; RB[d * 3 + 2] = f(4) * 255;
   }
   function size() {
-    var w = innerWidth, h = innerHeight, u, v, k, x, y, uu, vv;
+    var w = innerWidth, h = innerHeight;
     cv.width = w; cv.height = h;
     W = Math.ceil(w / CELL) + 2; H = Math.ceil(h / CELL) + 2;
     a = new Float32Array(W * H); b = new Float32Array(W * H);
-    N = Math.ceil((w + h) * Q / S) + 2;
-    off.width = N; off.height = N; G = Math.ceil(N / 3); gl.width = G; gl.height = G; img = octx.createImageData(N, N);
-    map = new Int32Array(N * N); jx = new Float32Array(N * N); jy = new Float32Array(N * N);
-    ph = new Float32Array(N * N); hue = new Uint16Array(N * N);
-    for (v = 0; v < N; v++) for (u = 0; u < N; u++) {
-      k = v * N + u; uu = (u + 0.5 - N / 2) * S; vv = (v + 0.5 - N / 2) * S;
-      x = w / 2 + (uu - vv) * Q; y = h / 2 + (uu + vv) * Q;
-      if (x < -S || y < -S || x > w + S || y > h + S) { map[k] = -1; continue; }
-      map[k] = Math.min(H - 2, Math.max(1, Math.round(y / CELL) + 1)) * W + Math.min(W - 2, Math.max(1, Math.round(x / CELL) + 1));
-      jx[k] = 1 + (Math.random() * 2 - 1) * 0.9; jy[k] = 1 + (Math.random() * 2 - 1) * 0.9;
-      ph[k] = Math.random() * 6.283; hue[k] = Math.random() * 360;
-    }
-    ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, w, h);
+    off.width = W; off.height = H; img = octx.createImageData(W, H);
+    gl.width = Math.ceil(W / 3); gl.height = Math.ceil(H / 3);
+    ctx.clearRect(0, 0, w, h);
     place();
   }
   function split(el) {
@@ -95,9 +85,9 @@
       var r = AR, g = AG, bl = AB;
       if (wB > 0.01) { var q = ((k * 47 + spin) % 360 | 0) * 3; r += RB[q] * wB; g += RB[q + 1] * wB; bl += RB[q + 2] * wB; }
       r = Math.min(255, r) | 0; g = Math.min(255, g) | 0; bl = Math.min(255, bl) | 0;
-      var mix = m * 0.85;
+      var mix = m * 0.55;
       st.color = 'rgb(' + (232 + (r - 232) * mix | 0) + ',' + (239 + (g - 239) * mix | 0) + ',' + (233 + (bl - 233) * mix | 0) + ')';
-      st.textShadow = '0 0 ' + (4 + 12 * m).toFixed(1) + 'px rgba(' + r + ',' + g + ',' + bl + ',' + m.toFixed(2) + ')';
+      st.textShadow = '0 0 ' + (4 + 12 * m).toFixed(1) + 'px rgba(' + r + ',' + g + ',' + bl + ',' + (m * 0.5).toFixed(2) + ')';
     }
   }
   function near(nx, ny, cx, cy) {
@@ -126,43 +116,39 @@
     var t = a; a = b; b = t;
   }
   function draw(t) {
-    var d = img.data, energy = 0, count = 0, w0 = Math.max(0, 1 - wB - wN - wM);
+    var d = img.data, energy = 0, w0 = Math.max(0, 1 - wB - wN - wM);
     var fr = A_SAGE[0] * w0 + A_GOLD[0] * wN + A_ROSE[0] * wM;
     var fg = A_SAGE[1] * w0 + A_GOLD[1] * wN + A_ROSE[1] * wM;
     var fb = A_SAGE[2] * w0 + A_GOLD[2] * wN + A_ROSE[2] * wM;
-    var spin = t * 0.05, tw = t * 0.004;
+    var spin = t * 0.05;
     AR = fr; AG = fg; AB = fb;
-    for (var k = 0, n = N * N; k < n; k++) {
-      var i = map[k]; if (i < 0) continue;
-      var gx = a[i - 1] - a[i + 1], gy = a[i - W] - a[i + W], p = k * 4;
-      energy += (gx < 0 ? -gx : gx) + (gy < 0 ? -gy : gy); count++;
-      var lit = gx * jx[k] + gy * jy[k];
-      if (lit <= 0.004) { d[p + 3] = 0; continue; }
-      var g = 0.5 + 0.5 * Math.sin(tw + ph[k]); g = 0.3 + 0.9 * g * g * g;
-      var al = lit * 230 * g; if (al > 255) al = 255;
-      var hot = al / 255; hot = hot * hot * 0.75;
-      var r = fr, gg = fg, bb = fb;
-      if (wB > 0.01) { var q = ((hue[k] + spin + lit * 400) % 360 | 0) * 3; r += RB[q] * wB; gg += RB[q + 1] * wB; bb += RB[q + 2] * wB; }
-      d[p] = r + (255 - r) * hot; d[p + 1] = gg + (255 - gg) * hot; d[p + 2] = bb + (255 - bb) * hot;
-      d[p + 3] = al;
+    for (var y = 1; y < H - 1; y++) for (var x = 1, i = y * W + 1; x < W - 1; x++, i++) {
+      var s = (a[i - 1] - a[i + 1]) + (a[i - W] - a[i + W]), p = i * 4;
+      energy += s < 0 ? -s : s;
+      if (s > 0) {
+        var al = s * 90; if (al > 130) al = 130;
+        var hot = al / 130; hot = hot * hot * 0.25;
+        var r = fr, g = fg, bl = fb;
+        if (wB > 0.01) { var q = ((x * 3 + y * 5 + spin + s * 300) % 360 | 0) * 3; r += RB[q] * wB; g += RB[q + 1] * wB; bl += RB[q + 2] * wB; }
+        d[p] = r + (255 - r) * hot; d[p + 1] = g + (255 - g) * hot; d[p + 2] = bl + (255 - bl) * hot; d[p + 3] = al;
+      } else { d[p] = 0; d[p + 1] = 0; d[p + 2] = 0; d[p + 3] = -s * 110 > 140 ? 140 : -s * 110; }
     }
     octx.putImageData(img, 0, 0);
-    ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, cv.width, cv.height);
-    ctx.translate(cv.width / 2, cv.height / 2); ctx.rotate(Math.PI / 4); ctx.scale(S, S); ctx.translate(-N / 2, -N / 2);
-    glow.clearRect(0, 0, G, G); glow.drawImage(off, 0, 0, G, G);
-    ctx.imageSmoothingEnabled = true; ctx.globalCompositeOperation = 'lighter';
-    ctx.globalAlpha = 0.85; ctx.drawImage(gl, 0, 0, N, N);
-    ctx.globalAlpha = 0.7; ctx.drawImage(off, 0, 0);
-    ctx.globalAlpha = 1; ctx.imageSmoothingEnabled = false; ctx.drawImage(off, 0, 0);
-    ctx.globalCompositeOperation = 'source-over';
-    return energy / count;
+    glow.clearRect(0, 0, gl.width, gl.height); glow.drawImage(off, 0, 0, gl.width, gl.height);
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    ctx.imageSmoothingEnabled = true;
+    ctx.drawImage(off, -CELL, -CELL, W * CELL, H * CELL);
+    ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = 0.35;
+    ctx.drawImage(gl, -CELL, -CELL, W * CELL, H * CELL);
+    ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+    return energy / (W * H);
   }
   function frame(t) {
     if (t - lastT < 14) { requestAnimationFrame(frame); return; }
     lastT = t; step();
-    if (draw(t) < 0.0003) {
+    if (draw(t) < 0.00015) {
       running = false; a.fill(0); b.fill(0);
-      ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, cv.width, cv.height); sway(false); return;
+      ctx.clearRect(0, 0, cv.width, cv.height); sway(false); return;
     }
     sway(true, t);
     requestAnimationFrame(frame);
