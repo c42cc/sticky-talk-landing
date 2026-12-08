@@ -20,6 +20,7 @@
   }
   canvas { position: fixed; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; }
   h1, a { will-change: transform; position: relative; }
+  h1 span, a span { display: inline-block; white-space: pre; will-change: transform; }
   h1 { margin: 0; font-weight: 300; font-size: clamp(2.5rem, 7vw, 5rem); letter-spacing: 0.02em; }
   a { margin-top: 1.5rem; font-size: 0.85rem; letter-spacing: 0.15em; color: rgba(232, 239, 233, 0.55); text-decoration: none; }
   a:hover, a:focus { color: rgba(232, 239, 233, 0.9); }
@@ -33,13 +34,40 @@
 (function () {
   var cv = document.getElementById('water'), ctx = cv.getContext('2d');
   var off = document.createElement('canvas'), octx = off.getContext('2d');
-  var CELL = 4, DAMP = 0.988, W, H, a, b, img, running = false, last = null, lastT = 0;
+  var CELL = 4, DAMP = 0.988, W, H, a, b, img, running = false, last = null, lastT = 0, letters = [];
   function size() {
     cv.width = innerWidth; cv.height = innerHeight;
     W = Math.ceil(innerWidth / CELL) + 2; H = Math.ceil(innerHeight / CELL) + 2;
     a = new Float32Array(W * H); b = new Float32Array(W * H);
     off.width = W; off.height = H; img = octx.createImageData(W, H);
     ctx.clearRect(0, 0, cv.width, cv.height);
+    place();
+  }
+  function split(el) {
+    var t = el.textContent; el.setAttribute('aria-label', t); el.textContent = '';
+    for (var k = 0; k < t.length; k++) {
+      var s = document.createElement('span'); s.textContent = t[k]; s.setAttribute('aria-hidden', 'true');
+      el.appendChild(s); letters.push({ el: s, i: 0 });
+    }
+  }
+  function place() {
+    var k, r, x, y;
+    for (k = 0; k < letters.length; k++) letters[k].el.style.transform = '';
+    for (k = 0; k < letters.length; k++) {
+      r = letters[k].el.getBoundingClientRect();
+      x = Math.min(W - 3, Math.max(2, Math.round((r.left + r.width / 2) / CELL) + 1));
+      y = Math.min(H - 3, Math.max(2, Math.round((r.top + r.height / 2) / CELL) + 1));
+      letters[k].i = y * W + x;
+    }
+  }
+  function sway(on) {
+    for (var k = 0; k < letters.length; k++) {
+      var L = letters[k], i = L.i;
+      if (!on) { L.el.style.transform = ''; continue; }
+      var gx = (a[i - 2] - a[i + 2]) * 9, gy = (a[i - 2 * W] - a[i + 2 * W]) * 9;
+      gx = gx > 7 ? 7 : gx < -7 ? -7 : gx; gy = gy > 7 ? 7 : gy < -7 ? -7 : gy;
+      L.el.style.transform = 'translate(' + gx.toFixed(2) + 'px,' + gy.toFixed(2) + 'px) rotate(' + (gx * 0.6).toFixed(2) + 'deg)';
+    }
   }
   function poke(px, py, r, s) {
     var cx = px / CELL + 1, cy = py / CELL + 1;
@@ -71,7 +99,8 @@
   function frame(t) {
     if (t - lastT < 14) { requestAnimationFrame(frame); return; }
     lastT = t; step();
-    if (draw() < 0.00015) { running = false; a.fill(0); b.fill(0); ctx.clearRect(0, 0, cv.width, cv.height); return; }
+    if (draw() < 0.00015) { running = false; a.fill(0); b.fill(0); ctx.clearRect(0, 0, cv.width, cv.height); sway(false); return; }
+    sway(true);
     requestAnimationFrame(frame);
   }
   addEventListener('pointermove', function (e) {
@@ -86,7 +115,9 @@
   addEventListener('pointerdown', function (e) { poke(e.clientX, e.clientY, 3.5, 9); last = { x: e.clientX, y: e.clientY }; }, { passive: true });
   addEventListener('pointerleave', function () { last = null; });
   addEventListener('resize', size);
+  split(document.querySelector('h1')); split(document.querySelector('a'));
   size();
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(place);
 })();
 </script>
 </body>
