@@ -31,7 +31,6 @@
   <a href="mailto:investors@sticky.talk?subject=Interest%20in%20Sticky.OS">Investors</a>
 <script>
 (function () {
-  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   var cv = document.getElementById('water'), ctx = cv.getContext('2d');
   var off = document.createElement('canvas'), octx = off.getContext('2d');
   var CELL = 4, DAMP = 0.988, W, H, a, b, img, running = false, last = null, lastT = 0;
