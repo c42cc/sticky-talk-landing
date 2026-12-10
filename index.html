@@ -1557,6 +1557,7 @@
     state.filmTime = 0.0;
     state.heroClock = 0.0;
     state.hoverTarget = 0.0;
+    canvas.style.cursor = holdStartOnly ? 'pointer' : 'default';
   }
 
   function resetToDormant() {
@@ -1566,12 +1567,21 @@
     state.filmTime = 0.0;
     state.igniteTimer = 0.0;
     state.heroClock = 0.0;
+    canvas.style.cursor = 'pointer';
   }
 
-  function activateAt(clientX, clientY, isTouch) {
-    const hit = hitTestStickyOrWordmark(clientX, clientY, isTouch);
-    if (!hit) return;
+  function isInvestorsEvent(e, clientX, clientY) {
+    if (e && e.target && e.target.closest && e.target.closest('#investors-link')) return true;
+    if (investorsEl && typeof clientX === 'number' && typeof clientY === 'number') {
+      const r = investorsEl.getBoundingClientRect();
+      if (clientX >= r.left - 4 && clientX <= r.right + 4 && clientY >= r.top - 4 && clientY <= r.bottom + 4) {
+        return true;
+      }
+    }
+    return false;
+  }
 
+  function activatePage() {
     if (state.phase === 'dormant' || state.phase === 'dimming') {
       triggerIgnite();
     } else if (state.phase === 'playing' && holdStartOnly) {
@@ -1586,42 +1596,35 @@
   canvas.addEventListener('pointermove', (e) => {
     if (e.pointerType === 'touch') return;
     const hit = hitTestStickyOrWordmark(e.clientX, e.clientY, false);
-    if (state.phase === 'dormant') {
-      state.hoverTarget = hit ? 1.0 : 0.0;
-      canvas.style.cursor = hit ? 'pointer' : 'default';
-    } else if (state.phase === 'hero_hold' || (state.phase === 'playing' && holdStartOnly)) {
-      state.hoverTarget = 0.0;
-      canvas.style.cursor = hit ? 'pointer' : 'default';
-    } else {
-      state.hoverTarget = 0.0;
-      canvas.style.cursor = 'default';
-    }
+    const interactive = state.phase === 'dormant' || state.phase === 'hero_hold' || (state.phase === 'playing' && holdStartOnly);
+    state.hoverTarget = (state.phase === 'dormant' && hit) ? 1.0 : 0.0;
+    canvas.style.cursor = interactive ? 'pointer' : 'default';
   });
 
   canvas.addEventListener('pointerleave', () => {
     state.hoverTarget = 0.0;
-    canvas.style.cursor = 'default';
   });
 
-  // Use trusted iOS/iPadOS WebKit audio-unlock gestures: touchend + click (NEVER pointerup!)
-  canvas.addEventListener('touchend', (e) => {
+  // Any tap or click anywhere on the page OTHER than the Investors link triggers Sticky!
+  document.addEventListener('touchend', (e) => {
     const t = e.changedTouches && e.changedTouches[0];
     if (!t) return;
+    if (isInvestorsEvent(e, t.clientX, t.clientY)) return;
     lastTouchTs = performance.now();
     ensureAudioReady();
-    activateAt(t.clientX, t.clientY, true);
+    activatePage();
   }, { passive: true });
 
-  canvas.addEventListener('click', (e) => {
+  document.addEventListener('click', (e) => {
+    if (isInvestorsEvent(e, e.clientX, e.clientY)) return;
     if (performance.now() - lastTouchTs < 450) {
-      // Belt-and-suspenders: if Safari held media playback for click rather than touchend, resume it here without resetting visual state!
       if (!holdStartOnly && (state.phase === 'igniting' || state.phase === 'playing') && scoreEl && scoreEl.paused) {
         scoreEl.play().catch(() => playWebAudioFallback(state.filmTime));
       }
       return;
     }
     ensureAudioReady();
-    activateAt(e.clientX, e.clientY, false);
+    activatePage();
   });
 
   window.addEventListener('keydown', (e) => {
@@ -1672,6 +1675,7 @@
         if (state.filmTime >= AUTHORED_TOTAL) {
           state.filmTime = AUTHORED_TOTAL;
           state.phase = 'hero_hold';
+          canvas.style.cursor = 'pointer';
         }
       }
     } else if (state.phase === 'hero_hold') {
@@ -1686,6 +1690,7 @@
     renderFrame();
   }
 
+  canvas.style.cursor = 'pointer';
   resizeCanvas();
   renderFrame();
   requestAnimationFrame(tick);
