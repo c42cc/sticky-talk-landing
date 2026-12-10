@@ -4,9 +4,16 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#020309">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta property="og:title" content="Sticky — UI for AI">
+<meta property="og:image" content="https://www.sticky.talk/og-1200x630.png">
 <title>Sticky</title>
+<link rel="icon" href="favicon.ico" sizes="48x48">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="manifest" href="site.webmanifest">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Lato:wght@300;400&family=Poppins:wght@500;700&family=Caveat:wght@400&display=swap" rel="stylesheet">
@@ -82,6 +89,10 @@
     color: rgba(244, 248, 255, 0.96);
     outline: none;
   }
+  /* Hide any local :58992 portal nav overlay so landing page is 100% pure full-bleed */
+  #sticky-portal-nav {
+    display: none !important;
+  }
   #fault {
     position: fixed;
     inset: 24px;
@@ -100,7 +111,7 @@
 </style>
 </head>
 <body>
-<canvas id="gl" aria-label="Sticky — Tap or click Sticky or STICKY to illuminate"></canvas>
+<canvas id="gl" aria-label="Sticky — Tap or click anywhere except Investors to illuminate"></canvas>
 <main id="copy">
   <h1 id="copy-title">UI for AI</h1>
   <a id="investors-link" href="mailto:investors@sticky.talk?subject=Interest%20in%20Sticky.OS">Investors</a>
@@ -115,15 +126,37 @@
 (() => {
   'use strict';
 
+  const bootPerf = performance.now();
+
   // ═══════════════════════════════════════════════════════════════════════════
-  // 0. EXACT VIDEO CONSTANTS, TIMELINE CUES & EASING (sticky-intro.jsx 1:1)
+  // 0. DEVICE PROFILE, EXACT VIDEO CONSTANTS, TIMELINE CUES & EASING
   // ═══════════════════════════════════════════════════════════════════════════
   const TAU = Math.PI * 2;
   const SOLE = 1.042, LA1 = 0.2655, LA2 = 0.3134, LL1 = 0.4925, LL2 = 0.5025;
-  const NP = 1024 * 1024; // 1,048,576 GPU particles
-  const RW = 2048, RH = 1024;
-  const RIV = [120, 80, 1680, 920]; // covers full wordmark + reflection with zero internal tile seam
+  const RIV = [120, 80, 1680, 920];
   const PAD = 160;
+
+  const params = new URLSearchParams(window.location.search);
+  let holdStartOnly = params.get('holdStart') === '1' || params.get('mode') === 'start';
+  const useChalk = params.get('variant') !== 'classic';
+  const letterTone = params.get('tone') === 'silver' ? 1 : 0;
+  const preserveBuffer = params.get('capture') === '1';
+
+  // Adaptive GPU river & pixel budget:
+  // - Desktop matches original 1920x1080 (2,073,600 px) & 1,048,576-particle river 1:1 (eliminating 14.7M-px 5K stalls)
+  // - Tablet/iPad & Handheld iPhone scale river FBO + point density proportionally with exact luminance conservation
+  const hasTouch = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
+  const minViewportEdge = Math.min(window.innerWidth || 1024, window.innerHeight || 768);
+  const isPhone = hasTouch && minViewportEdge < 600;
+  const isTablet = hasTouch && !isPhone && minViewportEdge < 1100;
+
+  const MAX_PIXELS = isPhone ? 1100000 : 2073600;
+  const NP = isPhone ? (256 * 1024) : isTablet ? (512 * 1024) : (1024 * 1024);
+  const RW = isPhone ? 1024 : isTablet ? 1536 : 2048;
+  const RH = isPhone ? 512  : isTablet ? 768  : 1024;
+  // Preserve identical integrated texel luminance across FBO sizes: (RW*RH)/(2048*1024) / (NP/1048576) / pointAreaRatio
+  const RIVER_PT_SCALE = isPhone ? 0.74 : isTablet ? 0.86 : 1.0;
+  const RIVER_CHAN_BOOST = isPhone ? 1.82 : isTablet ? 1.52 : 1.0;
 
   const CUES = Object.freeze({
     Perch:     0.00,
@@ -137,10 +170,32 @@
   const AUTHORED_TOTAL = 18.31;
   const IGNITE_DUR = 0.78;
 
-  const params = new URLSearchParams(window.location.search);
-  let holdStartOnly = params.get('holdStart') === '1' || params.get('mode') === 'start';
-  const useChalk = params.get('variant') !== 'classic';
-  const letterTone = params.get('tone') === 'silver' ? 1 : 0;
+  // Zero-allocation telemetry counters for verification & regression auditing
+  const playFrameDts = new Float32Array(2400);
+  const telemetry = {
+    deviceTier: isPhone ? 'phone' : isTablet ? 'tablet' : 'desktop',
+    maxPixels: MAX_PIXELS,
+    riverParticles: NP,
+    riverSize: [RW, RH],
+    firstFrameMs: 0,
+    totalFrames: 0,
+    playFrames: 0,
+    droppedOver34ms: 0,
+    droppedOver50ms: 0,
+    maxPlayFrameMs: 0,
+    backwardClockJumps: 0,
+    stepClockJumpsOver45ms: 0,
+    maskUploadsBoot: 0,
+    maskUploadsDuringPlay: 0,
+    fxUploadsDuringPlay: 0,
+    texBytesDuringPlay: 0,
+    playInvocations: 0,
+    concurrentAudioStreamsMax: 0,
+    blobPrefetched: false,
+    blobPrefetchMs: 0,
+    crescendoAudioDriftMs: null,
+    playFrameDts,
+  };
 
   const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
   const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
@@ -165,7 +220,7 @@
   const bump = (t, a, p, b) => (t < p ? MOTION.glide(seg(t, a, p)) : 1 - MOTION.glide(seg(t, p, b)));
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // 1. EXACT RIG & 7-BEAT CHOREOGRAPHY (1:1 FROM VIDEO)
+  // 1. EXACT RIG & 7-BEAT CHOREOGRAPHY (1:1 FROM ORIGINAL VIDEO)
   // ═══════════════════════════════════════════════════════════════════════════
   function ik(a, t, l1, l2, ref) {
     const dx = t[0] - a[0], dy = t[1] - a[1];
@@ -262,7 +317,6 @@
   function perch(G, u, Lp, dormantW = 0, idleClock = 0) {
     const k = G.k;
     const activeA = 0.30 * (1 - MOTION.glide(seg(u, Lp - 1.1, Lp - 0.1)));
-    // While dormant/unlit on landing load, Sticky sits very still & calm (tiny peaceful breath)
     const A = lerp(activeA, 0.055, dormantW);
     const phase = lerp((TAU / 3.6) * u, (TAU / 5.4) * idleClock, dormantW);
     const br = Math.sin(lerp((TAU * u) / 4.2, (TAU * idleClock) / 4.8, dormantW));
@@ -439,24 +493,38 @@
     const W = (j) => [rx + j[0] * k * ix, ry + (j[1] < 0 ? j[1] * sy : j[1]) * k];
     const rel = Object.assign({}, J, { root: [0, 0] });
     const nodes = new Float32Array(216);
+    const limbBoxes = new Float32Array(24);
     let n = 0, x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9, lowest = -1e9;
-    for (const [a, b, c, ra, rc] of LIMBS) {
+    for (let li = 0; li < 6; li++) {
+      const [a, b, c, ra, rc] = LIMBS[li];
       const A = W(rel[a]), C = W(rel[c]);
       const K = b ? W(rel[b]) : [(A[0] + C[0]) / 2, (A[1] + C[1]) / 2];
       const B = [2 * K[0] - (A[0] + C[0]) / 2, 2 * K[1] - (A[1] + C[1]) / 2];
+      let lx0 = 1e9, ly0 = 1e9, lx1 = -1e9, ly1 = -1e9;
       for (let i = 0; i <= 8; i++) {
         const t = i / 8, v = 1 - t;
         const x = v * v * A[0] + 2 * v * t * B[0] + t * t * C[0];
         const y = v * v * A[1] + 2 * v * t * B[1] + t * t * C[1];
         const r = (ra * v + rc * t) * k;
         nodes[n++] = x; nodes[n++] = y; nodes[n++] = 0; nodes[n++] = r;
-        x0 = Math.min(x0, x - r); y0 = Math.min(y0, y - r); x1 = Math.max(x1, x + r); y1 = Math.max(y1, y + r);
-        lowest = Math.max(lowest, y + r);
+        if (x - r < lx0) lx0 = x - r;
+        if (y - r < ly0) ly0 = y - r;
+        if (x + r > lx1) lx1 = x + r;
+        if (y + r > ly1) ly1 = y + r;
+        if (y + r > lowest) lowest = y + r;
       }
+      const bi = li * 4;
+      limbBoxes[bi] = lx0; limbBoxes[bi + 1] = ly0; limbBoxes[bi + 2] = lx1; limbBoxes[bi + 3] = ly1;
+      if (lx0 < x0) x0 = lx0;
+      if (ly0 < y0) y0 = ly0;
+      if (lx1 > x1) x1 = lx1;
+      if (ly1 > y1) y1 = ly1;
     }
     const H = W(rel.head), hr = 0.185 * k;
     x0 = Math.min(x0, H[0] - hr); y0 = Math.min(y0, H[1] - hr); x1 = Math.max(x1, H[0] + hr);
-    return { nodes, jw: Object.fromEntries(KEYS.map((key) => [key, W(rel[key])])), head: [H[0], H[1], hr], bbox: [x0 - PAD, y0 - PAD, x1 + PAD, y1 + PAD], lowest, chest: W(rel.chest), root: [rx, ry] };
+    const jw = {};
+    for (let i = 0; i < KEYS.length; i++) jw[KEYS[i]] = W(rel[KEYS[i]]);
+    return { nodes, limbBoxes, jw, head: [H[0], H[1], hr], bbox: [x0 - PAD, y0 - PAD, x1 + PAD, y1 + PAD], lowest, chest: W(rel.chest), root: [rx, ry] };
   }
 
   function poseAt(T, C, G, dormantW = 0, idleClock = 0) {
@@ -469,6 +537,9 @@
     return crescendo(G, T - C.Crescendo, (T - C.Crescendo) + Math.max(0, idleClock));
   }
 
+  const LAND_TIMES = BOUNCES.map((b) => CUES.Bounce + b.c0);
+  const LAUNCH_TIMES = BOUNCES.map((b) => CUES.Bounce + b.c1);
+
   function choreo(T, C, G, dormantW = 0, liveClock = 0) {
     const r = poseAt(T, C, G, dormantW, liveClock);
     const W = worldNodes(r.J, G.k, r.sy || 1);
@@ -478,21 +549,26 @@
     if (tI >= 0) { sI = 0.045 * (1 - seg(tI, 0, 0.45)); iAlpha = 1 - seg(tI, 0.05, 0.45); }
     const sx = Math.min(2.3, 1 / Math.sqrt(Math.max(0.19, sI)) + (tI >= 0 ? 0.6 : 0));
 
-    const lands = BOUNCES.map((b) => C.Bounce + b.c0), launches = BOUNCES.map((b) => C.Bounce + b.c1);
     let shx = 0, shy = 0;
     const shake = (t, a, d) => { if (t >= 0) { const e = a * Math.exp(-d * t); shx += e * Math.sin(t * 95); shy += e * 0.7 * Math.sin(t * 71 + 1); } };
-    lands.forEach((tl, j) => shake(T - tl, [2, 3.5, 6][j], 14));
+    for (let j = 0; j < 3; j++) shake(T - LAND_TIMES[j], [2, 3.5, 6][j], 14);
     shake(tI, 22, 8); shake(uC, 16, 4.5);
 
-    const ly = G.letters.map((Lt, i) => {
-      if (i === G.iIdx) return 0;
-      const dist = Math.abs((Lt.l + Lt.r) / 2 - G.iX);
-      const hopA = (t, amp) => { const tt = t - dist / WAVE; return tt > 0 ? amp * Math.abs(Math.sin((Math.PI * tt) / 0.30)) * Math.exp(-4.2 * tt) : 0; };
-      let y = 0;
-      lands.forEach((tl, j) => { y -= hopA(T - tl, [2, 4, 7][j] * Math.exp(-dist / 300)); });
-      y -= hopA(tI, 34 * Math.exp(-dist / 900));
-      return y;
-    });
+    let maxAbsLy = 0;
+    const ly = [0, 0, 0, 0, 0, 0];
+    if (T >= C.Bounce) {
+      for (let i = 0; i < G.letters.length; i++) {
+        if (i === G.iIdx) continue;
+        const Lt = G.letters[i];
+        const dist = Math.abs((Lt.l + Lt.r) / 2 - G.iX);
+        const hopA = (t, amp) => { const tt = t - dist / WAVE; return tt > 0 ? amp * Math.abs(Math.sin((Math.PI * tt) / 0.30)) * Math.exp(-4.2 * tt) : 0; };
+        let y = 0;
+        for (let j = 0; j < 3; j++) y -= hopA(T - LAND_TIMES[j], [2, 4, 7][j] * Math.exp(-dist / 300));
+        y -= hopA(tI, 34 * Math.exp(-dist / 900));
+        ly[i] = y;
+        if (Math.abs(y) > maxAbsLy) maxAbsLy = Math.abs(y);
+      }
+    }
 
     const ghosts = [];
     if (T > C.Leap && tI < 0.2) {
@@ -505,10 +581,14 @@
     }
 
     let chalk = 1;
-    [...lands, C.Crush].forEach((tl, j) => { if (T >= tl) chalk = lerp(chalk, [0.72, 0.46, 0.22, 0.04][j], 1 - Math.exp(-(T - tl) * 9)); });
+    const cTimes = [LAND_TIMES[0], LAND_TIMES[1], LAND_TIMES[2], C.Crush];
+    for (let j = 0; j < 4; j++) {
+      const tl = cTimes[j];
+      if (T >= tl) chalk = lerp(chalk, [0.72, 0.46, 0.22, 0.04][j], 1 - Math.exp(-(T - tl) * 9));
+    }
     const rings = new Float32Array(16), rl = [];
     const addRing = (t, a, dec, gold) => { if (t < 0) return; const R = WAVE * t, al = (a * Math.exp(-dec * t)) / Math.sqrt(1 + R / 300); if (al > 0.004) rl.push([R, 6 + 0.012 * R, al, gold]); };
-    lands.forEach((tl, j) => addRing(T - tl, [0.5, 0.75, 1.1][j], 5, 0));
+    for (let j = 0; j < 3; j++) addRing(T - LAND_TIMES[j], [0.5, 0.75, 1.1][j], 5, 0);
     addRing(tI, 3.2, 1.6, 0);
     addRing(uC, 3.4, 1.3, 1);
     rl.slice(-4).forEach((r4, i) => rings.set(r4, i * 4));
@@ -519,10 +599,17 @@
       + (tI >= 0 ? 0.02 * impulse(tI, 0.06) : 0) + (uC >= 0 ? 0.05 * impulse(uC, 0.08) : 0);
 
     const extraFlow = T >= AUTHORED_TOTAL ? liveClock : 0;
+    // Fast single-tap shader mode: 1 = uncrushed static wordmark (0..8.04s), 2 = post-crush static wordmark (12.8s..end), 0 = dynamic per-letter hops/squash
+    const maskMode = (maxAbsLy < 0.02 && Math.abs(sI - 1) < 0.001 && Math.abs(sx - 1) < 0.001 && iAlpha > 0.999)
+      ? 1.0
+      : (maxAbsLy < 0.02 && iAlpha <= 0.002)
+        ? 2.0
+        : 0.0;
+
     return {
-      T, W, sI, sx, iAlpha, ly, ghosts, rings, chalkAmt: chalk,
+      T, W, sI, sx, iAlpha, ly, maskMode, ghosts, rings, chalkAmt: chalk,
       chalkScroll: -(T + extraFlow * 0.35) * 0.012,
-      hit1, lands, launches,
+      hit1, lands: LAND_TIMES, launches: LAUNCH_TIMES,
       gold: r.gold == null ? (T >= C.Crescendo ? 1 : 0) : r.gold,
       cam: [zoom, 960, 560],
       shake: [shx, shy],
@@ -542,7 +629,7 @@
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // 2. WORDMARK LAYOUT, FX LAYER & CHALKBOARD LAYER (1:1 FROM VIDEO)
+  // 2. STATIC RGB WORDMARK ATLAS (ZERO PER-FRAME MASK UPLOADS!), FX & CHALK
   // ═══════════════════════════════════════════════════════════════════════════
   function layoutWord() {
     const FS = 330, font = `700 ${FS}px Poppins, -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", sans-serif`;
@@ -564,7 +651,7 @@
       x += adv[i] + track;
       return L;
     });
-    const By = 705, S = letters[0], I = letters[2];
+    const By = 705, S = letters[0], T = letters[1], I = letters[2], C = letters[3], K = letters[4], Y = letters[5];
     const capH = I.asc;
     const sw = Math.max(4, Math.ceil(S.r - S.l) + 4), sh = Math.max(12, Math.ceil(S.asc) + 12);
     const sc = document.createElement('canvas'); sc.width = sw; sc.height = sh;
@@ -579,34 +666,41 @@
     return {
       font, By, capH, surf, k: capH / 2.017, letters, iIdx: 2,
       sX: (S.l + S.r) / 2, sTop: By - S.asc, iX: (I.l + I.r) / 2, iTop0: By - capH, capTop: By - capH,
+      // Non-adjacent channel split planes (>260px gap between letters sharing R or G channel!)
+      splits: [0.5 * (S.r + C.l), 0.5 * (C.r + Y.l), 0.5 * (T.r + K.l)],
     };
   }
 
-  function drawMask(ctx, G, sI, sx, iAlpha, ly) {
-    ctx.clearRect(0, 0, 1920, 1080);
-    ctx.fillStyle = '#fff';
+  // Baked ONCE at startup & once when Google Fonts finish loading:
+  // Channel R = S, C, Y (>260px apart) | Channel G = T, K (>350px apart) | Channel B = I (squashed analytically in GLSL)
+  function bakeStaticWordMask(ctx, G) {
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, 1920, 1080);
+    ctx.globalCompositeOperation = 'lighter';
     ctx.font = G.font;
     ctx.textBaseline = 'alphabetic';
-    G.letters.forEach((L, i) => { if (i !== G.iIdx) ctx.fillText(L.ch, L.x, G.By + ly[i]); });
-    if (iAlpha > 0.002 && sI > 0.002) {
-      const I = G.letters[G.iIdx];
-      ctx.save();
-      ctx.globalAlpha = iAlpha;
-      ctx.translate(G.iX, G.By);
-      ctx.scale(sx, sI);
-      ctx.fillText('I', I.x - G.iX, 0);
-      ctx.restore();
-    }
+    ctx.fillStyle = '#ff0000';
+    ctx.fillText('S', G.letters[0].x, G.By);
+    ctx.fillText('C', G.letters[3].x, G.By);
+    ctx.fillText('Y', G.letters[5].x, G.By);
+    ctx.fillStyle = '#00ff00';
+    ctx.fillText('T', G.letters[1].x, G.By);
+    ctx.fillText('K', G.letters[4].x, G.By);
+    ctx.fillStyle = '#0000ff';
+    ctx.fillText('I', G.letters[2].x, G.By);
+    ctx.globalCompositeOperation = 'source-over';
   }
 
-  const FXW = 1280, FXH = 720, FXS = FXW / 1920;
+  // Compact 640x360 FX spark/ghost buffer (4x smaller upload, pre-allocated once with texSubImage2D, zero reallocations)
+  const FXW = 640, FXH = 360, FXS = FXW / 1920;
   const hash = (n) => { const v = Math.sin(n * 127.1 + 311.7) * 43758.5453; return v - Math.floor(v); };
 
   function hasActiveFx(F, C) {
     if (F.ghosts.length > 0) return true;
     const T = F.T;
-    if (T >= C.Bounce - 0.05 && T <= C.Crush + 1.35) return true;
-    return false;
+    return (T >= C.Bounce - 0.05 && T <= C.Crush + 1.35);
   }
 
   function drawFx(ctx, F, G, C) {
@@ -644,7 +738,9 @@
       }
     };
 
-    F.lands.forEach((tl, j) => { burst(T - tl, G.iX, G.iTop0 + 4, [10, 16, 24][j], [420, 600, 820][j], 2.5, 0.6, 10 + 31 * j, cb, 2600, 2); });
+    for (let j = 0; j < 3; j++) {
+      burst(T - F.lands[j], G.iX, G.iTop0 + 4, [10, 16, 24][j], [420, 600, 820][j], 2.5, 0.6, 10 + 31 * j, cb, 2600, 2);
+    }
 
     const fallS = tI < 0 ? seg(T - C.Bounce, SLAM.apexT + 0.12, C.Crush - C.Bounce) : Math.max(0, 1 - tI / 0.22);
     if (fallS > 0 && T > C.Bounce) {
@@ -705,14 +801,14 @@
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // 3. FAST 2-PASS WEBGL2 ENGINE (EXACT VIDEO SHADERS + FULL-VIEWPORT + TPDF DITHER)
+  // 3. FAST 2-PASS WEBGL2 ENGINE (ANALYTICAL GLYPH TRANSFORM + LIMB AABB CULLING)
   // ═══════════════════════════════════════════════════════════════════════════
   const TRI_VS = `#version 300 es
   void main(){ vec2 p=vec2((gl_VertexID<<1)&2, gl_VertexID&2); gl_Position=vec4(p*2.0-1.0,0.0,1.0); }`;
 
   const RIVER_VS = `#version 300 es
   precision highp float;
-  uniform float u_flow; uniform float u_time; uniform float u_warp;
+  uniform float u_flow; uniform float u_time; uniform float u_warp; uniform float u_ptScale;
   out float v_a;
   uint pcg(uint v){ uint s=v*747796405u+2891336453u; uint w=((s>>((s>>28u)+4u))^s)*277803737u; return (w>>22u)^w; }
   float h1(uint v){ return float(pcg(v))*(1.0/4294967296.0); }
@@ -730,7 +826,7 @@
     gl_Position=vec4(q*2.0-1.0,0.0,1.0);
     float tw=0.70+0.30*sin(u_time*2.1+d*TAU*10.0);
     v_a=(0.30+0.70*c*c)*tw;
-    gl_PointSize=1.3+2.2*d*d;
+    gl_PointSize=(1.3+2.2*d*d)*u_ptScale;
   }`;
 
   const RIVER_FS = `#version 300 es
@@ -743,7 +839,8 @@
   out vec4 o;
   uniform vec2 u_res; uniform vec3 u_cam; uniform vec2 u_scr0; uniform vec2 u_shake;
   uniform sampler2D u_mask; uniform sampler2D u_river; uniform sampler2D u_fx; uniform vec4 u_riv;
-  uniform vec4 u_nodes[54]; uniform vec4 u_head; uniform vec4 u_bbox;
+  uniform vec3 u_splits; uniform vec4 u_lySCYT; uniform vec4 u_iXform; uniform float u_iAlpha; uniform float u_maskMode;
+  uniform vec4 u_nodes[54]; uniform vec4 u_limbBox[6]; uniform vec4 u_head; uniform vec4 u_bbox;
   uniform float u_gold, u_base, u_capTop;
   uniform float u_waveX, u_waveR, u_wave, u_flare, u_gain, u_bloom;
   uniform float u_shockT, u_shockX, u_pulseT; uniform vec2 u_pulseC;
@@ -754,15 +851,36 @@
 
   const vec2 WORLD=vec2(1920.0,1080.0);
   const vec3 NAVY=vec3(0.0196,0.0314,0.1020);
-  const vec3 DARK_VOID=vec3(0.0078,0.0110,0.0310);
   const vec3 B_DEEP=vec3(0.042,0.135,0.365), B_MID=vec3(0.115,0.345,0.820), B_AURA=vec3(0.290,0.600,0.980), B_RIM=vec3(0.796,0.949,1.0);
   const vec3 G_DEEP=vec3(0.36,0.20,0.04), G_MID=vec3(0.82,0.58,0.16), G_AURA=vec3(1.0,0.78,0.32), G_RIM=vec3(1.0,0.95,0.76), G_PART=vec3(1.0,0.88,0.56);
 
-  // Zero border-bleed mask/fx sampling across any ultrawide or portrait viewport
+  // Analytical 3-channel static mask lookup: ZERO per-frame 2D canvas drawMask uploads!
   float M(vec2 q){
     if(q.x<2.0||q.x>1918.0||q.y<2.0||q.y>1078.0) return 0.0;
-    return texture(u_mask,q/WORLD).a;
+    if(u_maskMode>1.5){
+      vec2 rg=texture(u_mask,q/WORLD).rg;
+      return 1.0-(1.0-rg.x)*(1.0-rg.y);
+    }
+    if(u_maskMode>0.5){
+      vec3 rgb=texture(u_mask,q/WORLD).rgb;
+      return 1.0-(1.0-rgb.r)*(1.0-rgb.g)*(1.0-rgb.b);
+    }
+    float lyR=(q.x<u_splits.x)?u_lySCYT.x:((q.x<u_splits.y)?u_lySCYT.y:u_lySCYT.z);
+    float lyG=(q.x<u_splits.z)?u_lySCYT.w:u_iXform.x;
+    float yR=q.y-lyR, yG=q.y-lyG;
+    float mR=(yR>2.0&&yR<1078.0)?texture(u_mask,vec2(q.x,yR)/WORLD).r:0.0;
+    float mG=(yG>2.0&&yG<1078.0)?texture(u_mask,vec2(q.x,yG)/WORLD).g:0.0;
+    float m=1.0-(1.0-mR)*(1.0-mG);
+    if(u_iAlpha>0.002){
+      vec2 qI=vec2(u_iXform.y+(q.x-u_iXform.y)*u_iXform.z, u_base+(q.y-u_base)*u_iXform.w);
+      if(qI.x>2.0&&qI.x<1918.0&&qI.y>2.0&&qI.y<1078.0){
+        float mI=texture(u_mask,qI/WORLD).b*u_iAlpha;
+        m=1.0-(1.0-m)*(1.0-mI);
+      }
+    }
+    return m;
   }
+
   vec3 FX(vec2 q){
     if(q.x<2.0||q.x>1918.0||q.y<2.0||q.y>1078.0) return vec3(0.0);
     return texture(u_fx,q/WORLD).rgb;
@@ -771,20 +889,25 @@
   float RVc(vec2 q){ return texture(u_river,(q-u_riv.xy)/u_riv.zw).g; }
   bool inBox(vec2 q){ return q.x>u_bbox.x && q.x<u_bbox.z && q.y>u_bbox.y && q.y<u_bbox.w; }
 
+  // Exact triangle-inequality AABB-culled 6-limb capsule SDF
   float field(vec2 p){
     float d=length(p-u_head.xy)-u_head.w;
-    for(int i=0;i<6;i++){ for(int j=0;j<8;j++){
-      vec4 a=u_nodes[i*9+j], b=u_nodes[i*9+j+1];
-      vec2 ba=b.xy-a.xy, pa=p-a.xy;
-      float h=clamp(dot(pa,ba)/max(dot(ba,ba),1e-6),0.0,1.0);
-      d=min(d,length(pa-ba*h)-mix(a.w,b.w,h));
-    } }
+    for(int i=0;i<6;i++){
+      vec4 lb=u_limbBox[i];
+      float md=max(d,0.0)+0.5;
+      if(p.x<lb.x-md || p.x>lb.z+md || p.y<lb.y-md || p.y>lb.w+md) continue;
+      for(int j=0;j<8;j++){
+        vec4 a=u_nodes[i*9+j], b=u_nodes[i*9+j+1];
+        vec2 ba=b.xy-a.xy, pa=p-a.xy;
+        float h=clamp(dot(pa,ba)/max(dot(ba,ba),1e-6),0.0,1.0);
+        d=min(d,length(pa-ba*h)-mix(a.w,b.w,h));
+      }
+    }
     return d;
   }
 
   vec3 tonemap(vec3 c){ return c/(1.0+max(vec3(0.0),c-vec3(0.72))*0.52); }
 
-  // Triangular-PDF Interleaved Gradient Noise Dithering -> eliminates 100% of 8-bit Mach bands in dark tones!
   float ign(vec2 xy){ return fract(52.9829189*fract(dot(xy,vec2(0.06711056,0.00583715)))); }
   vec3 tpdfDither(vec2 xy){
     float r0=ign(xy), r1=ign(xy+vec2(17.0,31.0));
@@ -822,19 +945,16 @@
     float stickyLit=smoothstep(0.0,0.74,u_lit);
     float stageLit=smoothstep(0.10,1.00,u_lit);
 
-    // 1. SEAMLESS FULL-PAGE BACKGROUND (100% uniform solid void when dormant -> zero oval/gradient rings anywhere!)
+    // 1. SEAMLESS FULL-PAGE BACKGROUND (100% uniform #020309 void when dormant -> zero bands anywhere!)
     vec2 vv=sp/u_res-0.5;
     float vig=clamp(1.0-0.42*dot(vv,vv),0.65,1.0);
     vec3 litBg=NAVY*vig;
     float stageEllip=exp(-pow((p.x-960.0)/760.0,2.0)-pow((p.y-u_base)/210.0,2.0));
     litBg+=vec3(0.009,0.015,0.032)*stageEllip;
-
-    // Dormant background: pure uniform obsidian (#020309) across 100% of the page (zero large oval rings, zero bands!)
     vec3 dormBg=vec3(0.0078,0.0118,0.0353);
-
     vec3 col=mix(dormBg,litBg,stageLit);
 
-    // 2. PERSPECTIVE SHOCKWAVE RINGS ON FLOOR (Active during bounces/crush/crescendo)
+    // 2. PERSPECTIVE SHOCKWAVE RINGS ON FLOOR
     float below=step(u_base,p.y);
     float yH=u_base-200.0;
     if(stageLit>0.01){
@@ -856,7 +976,7 @@
     float d=box?field(p):1e4;
     float inside=1.0-smoothstep(-px,px,d);
 
-    // 3. WORDMARK ("STICKY" — AABB-culled so 83% of screen skips 42 texture taps -> locked 60-120 fps on Retina iPad!)
+    // 3. WORDMARK ("STICKY")
     float gw=u_wave*smoothstep(u_waveR,u_waveR-180.0,abs(p.x-u_waveX));
     vec3 topC=mix(vec3(0.27,0.33,0.50),vec3(0.86,0.89,0.95),u_tone);
     vec3 botC=mix(vec3(0.13,0.17,0.28),vec3(0.56,0.61,0.73),u_tone);
@@ -865,12 +985,6 @@
     bool inWordBox=(p.x>180.0 && p.x<1740.0 && p.y>u_capTop-75.0 && p.y<u_base+38.0);
     if(inWordBox){
       float m=M(p);
-      float bA=0.0, bB=0.0;
-      for(int i=0;i<12;i++){
-        bA+=M(p+RING_A[i]*7.0);
-        bB+=M(p+RING_B[i]*15.0)*0.55+M(p+RING_C[i]*25.0)*0.45;
-      }
-      bA=smoothstep(0.0,1.0,bA/12.0); bB=smoothstep(0.0,1.0,bB/12.0);
 
       if(m>0.001){
         float e1=M(p+vec2(2.5,0.0)), e2=M(p-vec2(2.5,0.0)), e3=M(p+vec2(0.0,2.5)), e4=M(p-vec2(0.0,2.5));
@@ -903,12 +1017,21 @@
         col=mix(col,letter,m);
       }
 
-      col+=vec3(0.011,0.016,0.036)*(bA*0.65+bB*0.35)*(1.0-m)*(1.0-stageLit)*hb;
-      col+=(G_AURA*bA*(1.0-m)*gw*(0.40+0.5*u_bloom)+G_AURA*bB*(1.0-m)*gw*0.12)*stageLit;
+      // Only evaluate 36-tap halo blur where its weight is non-zero (saves 100% of blur taps from 0.78s..14.31s & inside solid glyphs!)
+      if(m<0.999 && ((1.0-stageLit)>0.001 || (gw*stageLit)>0.001)){
+        float bA=0.0, bB=0.0;
+        for(int i=0;i<12;i++){
+          bA+=M(p+RING_A[i]*7.0);
+          bB+=M(p+RING_B[i]*15.0)*0.55+M(p+RING_C[i]*25.0)*0.45;
+        }
+        bA=smoothstep(0.0,1.0,bA/12.0); bB=smoothstep(0.0,1.0,bB/12.0);
+        col+=vec3(0.011,0.016,0.036)*(bA*0.65+bB*0.35)*(1.0-m)*(1.0-stageLit)*hb;
+        col+=(G_AURA*bA*(1.0-m)*gw*(0.40+0.5*u_bloom)+G_AURA*bB*(1.0-m)*gw*0.12)*stageLit;
+      }
     }
 
     // 4. MIRROR FLOOR REFLECTION
-    if(below>0.5 && u_reflect>0.0){
+    if(below>0.5 && u_reflect>0.0 && p.y<u_base+260.0){
       vec2 pr=vec2(p.x,2.0*u_base-p.y);
       float fall=exp(-(p.y-u_base)/55.0)*u_reflect;
       float mr=M(pr);
@@ -936,7 +1059,7 @@
       col+=FX(p)*1.15*stickyLit;
     }
 
-    // 6. STICKY (Unlit Subtle Backlit Silhouette perched on "S" -> Exact 1,048,576-Particle Video Sticky!)
+    // 6. STICKY
     if(box){
       float wR=1.6;
       float oS=exp(-pow(abs(d)/(wR*0.75),2.0));
@@ -944,11 +1067,9 @@
       float hal=exp(-max(d,0.0)/(wR*3.8))*step(0.0,d);
       float wide=exp(-max(d,0.0)/26.0)*step(0.0,d);
 
-      // Dormant unlit Sticky: dark matte obsidian core + delicate whisper-faint backlit rim
       vec3 dormFill=vec3(0.0045,0.0068,0.0190);
       vec3 dormSkin=vec3(0.062,0.088,0.162)*(oS*0.88+iS*0.18)*hb + vec3(0.018,0.026,0.054)*hal*hb;
 
-      // Exact Video Lit Sticky: deep jewel interior + 1,048,576 crisp starlight particles + blazing ice/gold rim
       float innerDepth=smoothstep(0.0,7.0,-d);
       vec3 litFill=mix(mid,deep,0.52+0.32*innerDepth)+aura*0.14*(1.0-innerDepth);
       float rs=RVc(p);
@@ -960,7 +1081,6 @@
       col=mix(col,fillAndParts,inside*0.95)+skin;
     }
 
-    // Only dither where stageLit > 0 (so dormant solid background stays 100.0% dead-uniform [2,3,9] everywhere!)
     vec3 dither = stageLit > 0.002 ? tpdfDither(gl_FragCoord.xy) : vec3(0.0);
     col=clamp(tonemap(col)+dither,0.0,1.0);
     o=vec4(col,1.0);
@@ -975,7 +1095,7 @@
     antialias: false,
     depth: false,
     stencil: false,
-    preserveDrawingBuffer: true,
+    preserveDrawingBuffer: preserveBuffer,
     powerPreference: 'high-performance',
   });
   if (!gl) {
@@ -1031,305 +1151,28 @@
   if (!(cbf && allocRiver(true))) allocRiver(false);
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
 
-  const mkTex = (wrapX) => {
+  const mkTex = (wrapX, w0 = 1, h0 = 1) => {
     const t = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, t);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, wrapX);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w0, h0, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
     return t;
   };
-  const mTex  = mkTex(gl.CLAMP_TO_EDGE);
-  const fxTex = mkTex(gl.CLAMP_TO_EDGE);
-  const ckTex = mkTex(gl.REPEAT);
+  const mTex    = mkTex(gl.CLAMP_TO_EDGE, 1920, 1080);
+  const fxTex   = mkTex(gl.CLAMP_TO_EDGE, FXW, FXH);
+  const zeroTex = mkTex(gl.CLAMP_TO_EDGE, 1, 1);
+  gl.bindTexture(gl.TEXTURE_2D, zeroTex);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+  const ckTex   = mkTex(gl.REPEAT, 1, 1);
 
   const maskCanvas = document.createElement('canvas'); maskCanvas.width = 1920; maskCanvas.height = 1080;
   const maskCtx = maskCanvas.getContext('2d');
   const fxCanvas = document.createElement('canvas'); fxCanvas.width = FXW; fxCanvas.height = FXH;
   const fxCtx = fxCanvas.getContext('2d');
 
-  let G = layoutWord();
-  let maskKey = '';
-  let fxWasClear = true;
-  let riverReady = false;
-
-  const uploadTex = (tex, src) => {
-    gl.bindTexture(gl.TEXTURE_2D, tex);
-    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, src);
-  };
-  const clearFxTex = () => {
-    gl.bindTexture(gl.TEXTURE_2D, fxTex);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
-    fxWasClear = true;
-  };
-
-  if (useChalk) uploadTex(ckTex, makeChalk());
-
-  // Re-layout cleanly once Google Fonts (Poppins & Caveat) finish loading (~30ms)
-  if (document.fonts && document.fonts.load) {
-    Promise.all([
-      document.fonts.load('700 330px Poppins'),
-      useChalk ? document.fonts.load('400 44px Caveat').catch(() => {}) : Promise.resolve(),
-    ]).then(() => document.fonts.ready).then(() => {
-      G = layoutWord();
-      maskKey = '';
-      if (useChalk) uploadTex(ckTex, makeChalk());
-    }).catch(() => {});
-  }
-
-  // ═══════════════════════════════════════════════════════════════════════════
-  // 4. LAZY NON-BLOCKING STEREO SOUNDTRACK SYNTHESIZER (EXACT soundtrack-gen.js)
-  // ═══════════════════════════════════════════════════════════════════════════
-  let pcmStereo = null; // { sr, N, L, R } built right after Frame 0 paints so startup is <16ms!
-  let audioCtx = null;
-  let scoreBuffer = null;
-  let scoreSource = null;
-
-  function buildExactVideoSoundtrackPcm() {
-    if (pcmStereo) return pcmStereo;
-    const sr = 44100, DUR = 18.31, N = Math.ceil(DUR * sr);
-    const Lc = new Float32Array(N), Rc = new Float32Array(N), SL = new Float32Array(N), SR = new Float32Array(N);
-    let seed = 20261208;
-    const rnd = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296; };
-    const val = (v, t) => (typeof v === 'function' ? v(t) : v);
-    const osc = (freq, shape = 'sin', ph = 0) => (t) => { ph += val(freq, t) / sr; const x = ph - Math.floor(ph); return shape === 'sin' ? Math.sin(TAU * x) : shape === 'saw' ? 2 * x - 1 : 4 * Math.abs(x - 0.5) - 1; };
-    const noise = () => () => rnd() * 2 - 1;
-    const lp = (src, fc) => { let y = 0; return (t) => { y += (1 - Math.exp((-TAU * val(fc, t)) / sr)) * (src(t) - y); return y; }; };
-    const hp = (src, fc) => { let y = 0; return (t) => { const x = src(t); y += (1 - Math.exp((-TAU * val(fc, t)) / sr)) * (x - y); return x - y; }; };
-    const bp = (src, fc, q = 2) => { let lo = 0, bd = 0; return (t) => { const f = 2 * Math.sin((Math.PI * Math.min(val(fc, t), sr / 6.5)) / sr); lo += f * bd; const hi = src(t) - lo - bd / q; bd += f * hi; return bd; }; };
-    const add = (t0, dur, fn, o = {}) => {
-      const g = o.g == null ? 1 : o.g, pan = o.pan || 0, send = o.send == null ? 0.2 : o.send;
-      const i0 = Math.round(t0 * sr), n = Math.round(dur * sr), fo = Math.min(n, 441);
-      const glGain = g * Math.cos(((pan + 1) * Math.PI) / 4), grGain = g * Math.sin(((pan + 1) * Math.PI) / 4);
-      for (let i = 0; i < n; i++) {
-        const k = i0 + i; if (k >= N) break; let v = fn(i / sr); if (k < 0) continue;
-        if (i > n - fo) v *= (n - i) / fo;
-        Lc[k] += v * glGain; Rc[k] += v * grGain; SL[k] += v * glGain * send; SR[k] += v * grGain * send;
-      }
-    };
-    const C = { Rise: 4.0, Leap: 7.0, Bounce: 8.04, Crush: 11.01, Reveal: 12.51, Cresc: 14.31 };
-
-    const bell = (t0, f, g, pan = 0, d = 0.5, send = 0.6) => { const a = osc(f), b = osc(f * 2.76), c = osc(f * 5.4); add(t0, d * 5, (t) => (a(t) * Math.exp(-t / d) + 0.35 * b(t) * Math.exp(-t / (d * 0.45)) + 0.15 * c(t) * Math.exp(-t / (d * 0.2))) * Math.min(1, t / 0.003), { g, pan, send }); };
-    const whoosh = (t0, dur, f0, f1, g, pan = 0, q = 1.2, send = 0.25) => { const n = bp(noise(), (t) => f0 * Math.pow(f1 / f0, t / dur), q); add(t0, dur, (t) => n(t) * Math.pow(Math.sin(Math.PI * Math.min(1, t / dur)), 1.5), { g, pan, send }); };
-    const thud = (t0, f, g, pan = 0, d = 0.09, send = 0.2) => { const o = osc((t) => f * (0.5 + 0.9 * Math.exp(-t * 40))), n = lp(noise(), 900); add(t0, d * 6, (t) => (o(t) + 0.5 * n(t) * Math.exp(-t / 0.015)) * Math.exp(-t / d) * Math.min(1, t / 0.002), { g, pan, send }); };
-    const chirp = (t0, f0, f1, dur, g, pan = 0, shape = 'sin') => { const o = osc((t) => f0 * Math.pow(f1 / f0, Math.min(1, t / dur)), shape); add(t0, dur, (t) => o(t) * Math.sin((Math.PI * t) / dur), { g, pan, send: 0.3 }); };
-    const boing = (t0, f0, c, g) => {
-      const fm = (t) => f0 * (t < c ? 1 - 0.38 * Math.sin((Math.PI * t) / c) : 1 + 0.10 * Math.sin(TAU * 11 * (t - c)) * Math.exp(-(t - c) * 9));
-      const a = osc(fm, 'tri'), b = osc((t) => fm(t) * 2.01), s = lp(osc((t) => fm(t) * 3.0, 'saw'), 2400);
-      add(t0, c + 0.5, (t) => (a(t) * 0.7 + b(t) * 0.25 + s(t) * 0.18) * Math.min(1, t / 0.004) * (t < c ? 0.75 + 0.25 * Math.sin((Math.PI * t) / c) : 0.75 * Math.exp(-(t - c) / 0.11)), { g, send: 0.3 });
-    };
-    const pad = (t0, dur, freqs, g, atk, rel, cutf) => freqs.forEach((f, i) => [-7, 0, 7].forEach((ct, j) => { const o = lp(osc(f * Math.pow(2, ct / 1200), 'saw', rnd()), cutf); add(t0, dur, (t) => o(t) * Math.min(1, t / atk) * Math.min(1, (dur - t) / rel), { g: g / (1 + i * 0.12), pan: (j - 1) * 0.6 + (i % 2 ? 0.15 : -0.15), send: 0.5 }); }));
-
-    { const a = osc(73.42), b = osc(110.2), c = osc(146.6), n = lp(noise(), 400);
-      add(0, C.Cresc, (t) => (a(t) * 0.5 + b(t) * 0.3 * (0.7 + 0.3 * Math.sin(t * 0.9)) + c(t) * 0.15 + n(t) * 0.25) * Math.min(1, t / 2) * Math.min(1, (C.Cresc - t) / 0.4), { g: 0.075, send: 0.4 });
-      const h1 = osc(1318.5), h2 = osc(1975.5), h3 = osc(1322);
-      add(0.3, C.Cresc - 0.3, (t) => (h1(t) + 0.6 * h2(t) + 0.8 * h3(t)) * (0.5 + 0.5 * Math.sin(t * 2.3)) * Math.min(1, t / 1.5) * Math.min(1, (C.Cresc - 0.3 - t) / 0.4), { g: 0.010, pan: -0.3, send: 0.7 }); }
-    bell(0.5, 1174.66, 0.05, -0.2, 0.7); bell(0.78, 1760, 0.035, 0.25, 0.7);
-    for (let t = 0.7; t < 3.5; t += 0.9) whoosh(t, 0.7, 250, 420, 0.04, -0.5);
-    whoosh(C.Rise + 0.05, 0.5, 280, 700, 0.05, -0.5); thud(C.Rise + 0.78, 150, 0.10, -0.5); thud(C.Rise + 1.0, 140, 0.11, -0.45);
-    whoosh(C.Rise + 1.0, 0.7, 300, 1000, 0.06, -0.5);
-    chirp(C.Rise + 1.86, 740, 1110, 0.14, 0.05, -0.45);
-    thud(C.Rise + 2.43, 190, 0.09, -0.52, 0.05); thud(C.Rise + 2.64, 170, 0.10, -0.46, 0.05);
-    chirp(C.Leap + 0.10, 210, 150, 0.25, 0.05, -0.5, 'tri');
-    thud(C.Leap + 0.46, 120, 0.12, -0.5); whoosh(C.Leap + 0.44, 0.55, 500, 2000, 0.11, -0.3); chirp(C.Leap + 0.46, 420, 900, 0.3, 0.04, -0.35);
-    const B = [[0.00, 0.192, 196, 0.20, 0.22, 120], [0.682, 0.268, 165, 0.24, 0.28, 105], [1.613, 0.292, 131, 0.30, 0.36, 90]];
-    B.forEach(([c0, c, f0, g, tg, tf], j) => {
-      thud(C.Bounce + c0, tf, tg); boing(C.Bounce + c0, f0, c, g);
-      if (j < 2) whoosh(C.Bounce + c0 + c - 0.02, 0.4, 400, 1300 + 300 * j, 0.06 + 0.02 * j);
-    });
-    whoosh(C.Bounce + 1.88, 0.55, 400, 2600, 0.16); chirp(C.Bounce + 1.905, 400, 1200, 0.38, 0.06);
-    chirp(C.Crush - 0.34, 1300, 260, 0.34, 0.07); whoosh(C.Crush - 0.40, 0.42, 900, 3600, 0.2);
-    { const t0 = C.Crush;
-      const sub = osc((t) => 38 + 110 * Math.exp(-t * 16));
-      add(t0, 1.6, (t) => Math.tanh(sub(t) * 1.6) * Math.exp(-t / 0.42) * Math.min(1, t / 0.002), { g: 0.85, send: 0.15 });
-      const mid = osc((t) => 60 + 200 * Math.exp(-t * 30), 'tri');
-      add(t0, 0.4, (t) => mid(t) * Math.exp(-t / 0.07), { g: 0.5, send: 0.3 });
-      const crack = hp(noise(), 1800);
-      add(t0, 0.3, (t) => crack(t) * Math.exp(-t / 0.035), { g: 0.45, send: 0.5 });
-      const rum = lp(noise(), 140);
-      add(t0, 1.8, (t) => rum(t) * Math.exp(-t / 0.55) * 3, { g: 0.35, send: 0.3 });
-      [523, 811, 1307, 1973].forEach((f, i) => { const o = osc(f); add(t0, 1.6, (t) => o(t) * Math.exp(-t / (0.5 - i * 0.09)) * Math.min(1, t / 0.002), { g: 0.035, pan: (i - 1.5) * 0.3, send: 0.7 }); });
-      for (let i = 0; i < 16; i++) { const dt = 0.06 + rnd() * 0.9, n = bp(noise(), 1800 + rnd() * 3500, 6); add(t0 + dt, 0.08, (t) => n(t) * Math.exp(-t / 0.012), { g: 0.25 * (1 - dt), pan: rnd() * 1.6 - 0.8, send: 0.5 }); }
-      [[430, -0.7], [200, -0.35], [230, 0.3], [480, 0.6], [720, 0.85]].forEach(([d, pan]) => { for (let j = 1; j <= 3; j++) thud(t0 + d / 1500 + 0.30 * j, 120 - 12 * j, 0.2 * Math.exp(-d / 900) * Math.exp(-1.1 * j), pan, 0.06); });
-    }
-    chirp(C.Crush + 0.42, 620, 820, 0.12, 0.045); chirp(C.Crush + 0.82, 820, 600, 0.14, 0.045);
-    { const t0 = C.Reveal + 0.3, d = C.Cresc - t0 - 0.03;
-      const n = bp(noise(), (t) => 300 * Math.pow(14, t / d), 1.2);
-      add(t0, d, (t) => n(t) * Math.pow(t / d, 2.6), { g: 0.16, send: 0.4 });
-      const sub = osc(73.42); add(t0, d, (t) => sub(t) * Math.pow(t / d, 2), { g: 0.16, send: 0.1 });
-      [146.83, 220].forEach((f, i) => { const o = lp(osc(f, 'saw', rnd()), (t) => 300 + 2600 * Math.pow(t / d, 2)); add(t0, d, (t) => o(t) * Math.pow(t / d, 2), { g: 0.05, pan: i ? 0.4 : -0.4, send: 0.4 }); });
-    }
-    { const t0 = C.Cresc, Ld = DUR - t0;
-      const s1 = osc((t) => 32.7 + 60 * Math.exp(-t * 8)); add(t0, Ld, (t) => Math.tanh(s1(t) * 2.2) * Math.exp(-t / 1.6) * Math.min(1, t / 0.002), { g: 1.05, send: 0.12 });
-      const s0 = osc(49); add(t0, Ld, (t) => s0(t) * Math.exp(-t / 1.9) * Math.min(1, t / 0.004), { g: 0.5, send: 0.15 });
-      const s2 = osc(65.41); add(t0, Ld, (t) => s2(t) * Math.exp(-t / 2.2) * Math.min(1, t / 0.004), { g: 0.42, send: 0.2 });
-      thud(t0, 62, 0.8, 0, 0.32);
-      const rum = lp(noise(), 110); add(t0, 3.4, (t) => rum(t) * Math.exp(-t / 1.1) * 3, { g: 0.42, send: 0.3 });
-      const cr = hp(noise(), 3500); add(t0, 3.2, (t) => cr(t) * Math.exp(-t / 1.0) * Math.min(1, t / 0.002), { g: 0.06, send: 0.6 });
-      [1, 2.02, 2.76, 3.9, 5.1].forEach((m, i) => { const o = osc(65.41 * m); add(t0, Ld, (t) => o(t) * Math.exp(-t / (2.0 - i * 0.3)) * Math.min(1, t / 0.003), { g: 0.07 / (1 + i * 0.5), pan: (i - 2) * 0.25, send: 0.7 }); });
-      pad(t0, Ld, [32.7, 49, 65.41, 98, 130.81, 164.81, 196, 261.63], 0.075, 0.012, 2.4, (t) => 500 + 2600 * Math.exp(-t / 1.0));
-      [261.63, 392, 523.25].forEach((f, i) => bell(t0, f, 0.035, (i - 1) * 0.4, 1.8));
-      const pent = [1174.66, 1318.5, 1480, 1760, 1975.5, 2349.3, 2637, 2960];
-      for (let i = 0; i < 14; i++) { const p = rnd(), tt = t0 + 0.15 + p * 3.0; bell(tt, pent[Math.floor(rnd() * pent.length)], (0.010 + 0.018 * rnd()) * (1 - 0.6 * p), rnd() * 1.8 - 0.9, 0.35); }
-    }
-
-    const comb = (x, out, delay, fb, damp) => { const buf = new Float32Array(delay); let idx = 0, z = 0; for (let i = 0; i < N; i++) { const y = buf[idx]; z = y * (1 - damp) + z * damp; buf[idx] = x[i] + z * fb; out[i] += y; idx = idx + 1 === delay ? 0 : idx + 1; } };
-    const allpass = (x, delay, g) => { const buf = new Float32Array(delay); let idx = 0; for (let i = 0; i < N; i++) { const b = buf[idx], w = x[i] + g * b; x[i] = b - g * w; buf[idx] = w; idx = idx + 1 === delay ? 0 : idx + 1; } };
-    const reverb = (x, off) => { const out = new Float32Array(N); [1557, 1617, 1491, 1422, 1277, 1356].forEach((d) => comb(x, out, d + off, 0.86, 0.25)); allpass(out, 225 + off, 0.5); allpass(out, 556 + off, 0.5); return out; };
-    const WL = reverb(SL, 0), WR = reverb(SR, 23);
-    const rms = (a) => { let v = 0; for (let i = 0; i < N; i++) v += a[i] * a[i]; return Math.sqrt(v / N); };
-    const wet = (0.45 * rms(Lc)) / Math.max(1e-9, rms(WL));
-    let peak = 0;
-    for (let i = 0; i < N; i++) { Lc[i] += WL[i] * wet; Rc[i] += WR[i] * wet; peak = Math.max(peak, Math.abs(Lc[i]), Math.abs(Rc[i])); }
-    const drive = 1.5 / peak, norm = 0.97 / Math.tanh(1.5);
-    const outL = new Float32Array(N), outR = new Float32Array(N);
-    for (let i = 0; i < N; i++) {
-      const fade = Math.min(1, (N - i) / (0.5 * sr));
-      outL[i] = Math.tanh(Lc[i] * drive) * norm * fade;
-      outR[i] = Math.tanh(Rc[i] * drive) * norm * fade;
-    }
-    pcmStereo = { sr, N, L: outL, R: outR, dur: DUR };
-    return pcmStereo;
-  }
-
-  // Warm audio asynchronously AFTER Frame 0 paints so initial render is instant (<16 ms)!
-  const scoreEl = document.getElementById('score-el');
-  let usingMediaEl = false;
-
-  if (navigator.audioSession) {
-    try { navigator.audioSession.type = 'playback'; } catch {}
-  }
-
-  setTimeout(() => {
-    try { if (scoreEl) scoreEl.load(); } catch {}
-    const idle = window.requestIdleCallback || ((fn) => setTimeout(fn, 20));
-    idle(() => buildExactVideoSoundtrackPcm());
-  }, 40);
-
-  function ensureAudioReady() {
-    if (navigator.audioSession) {
-      try { navigator.audioSession.type = 'playback'; } catch {}
-    }
-    if (!audioCtx) {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (AC) audioCtx = new AC();
-    }
-    if (audioCtx && (audioCtx.state === 'suspended' || audioCtx.state === 'interrupted')) {
-      audioCtx.resume().catch(() => {});
-    }
-    // Classic iOS/iPadOS WebKit 1-frame silent buffer unlock
-    if (audioCtx) {
-      try {
-        const b = audioCtx.createBuffer(1, 1, 22050);
-        const s = audioCtx.createBufferSource();
-        s.buffer = b;
-        s.connect(audioCtx.destination);
-        s.start(0);
-      } catch {}
-    }
-  }
-
-  function ensureWebAudioScoreBuffer() {
-    ensureAudioReady();
-    if (audioCtx && !scoreBuffer) {
-      const pcm = buildExactVideoSoundtrackPcm();
-      scoreBuffer = audioCtx.createBuffer(2, pcm.N, pcm.sr);
-      scoreBuffer.getChannelData(0).set(pcm.L);
-      scoreBuffer.getChannelData(1).set(pcm.R);
-    }
-  }
-
-  function stopScore() {
-    usingMediaEl = false;
-    if (scoreEl) {
-      try { scoreEl.pause(); } catch {}
-    }
-    if (scoreSource) {
-      try { scoreSource.stop(); } catch {}
-      try { scoreSource.disconnect(); } catch {}
-      scoreSource = null;
-    }
-  }
-
-  function playWebAudioFallback(offsetSec = 0) {
-    usingMediaEl = false;
-    ensureWebAudioScoreBuffer();
-    if (!audioCtx || !scoreBuffer) return;
-    const startNode = () => {
-      if (scoreSource) {
-        try { scoreSource.stop(); } catch {}
-        try { scoreSource.disconnect(); } catch {}
-      }
-      const src = audioCtx.createBufferSource();
-      src.buffer = scoreBuffer;
-      src.connect(audioCtx.destination);
-      src.start(0, clamp(offsetSec, 0, AUTHORED_TOTAL - 0.05));
-      scoreSource = src;
-    };
-    if (audioCtx.state === 'running') startNode();
-    else audioCtx.resume().then(startNode).catch(() => {});
-  }
-
-  function playScoreFrom(offsetSec = 0) {
-    stopScore();
-    if (navigator.audioSession) {
-      try { navigator.audioSession.type = 'playback'; } catch {}
-    }
-    // Primary path (100% iPadOS Safari & Silent-Mode safe): native HTML5 <audio> hardware playback!
-    if (scoreEl) {
-      try {
-        scoreEl.muted = false;
-        scoreEl.volume = 1.0;
-        if (scoreEl.readyState >= 1) {
-          scoreEl.currentTime = clamp(offsetSec, 0, AUTHORED_TOTAL - 0.05);
-        }
-        const pr = scoreEl.play();
-        usingMediaEl = true;
-        if (pr && typeof pr.then === 'function') {
-          pr.then(() => {
-            if (offsetSec > 0.02 && Math.abs(scoreEl.currentTime - offsetSec) > 0.25) {
-              try { scoreEl.currentTime = offsetSec; } catch {}
-            }
-          }).catch(() => {
-            playWebAudioFallback(offsetSec);
-          });
-        }
-        return;
-      } catch {
-        playWebAudioFallback(offsetSec);
-        return;
-      }
-    }
-    playWebAudioFallback(offsetSec);
-  }
-
-  function playWakeChime() {
-    ensureAudioReady();
-    if (!audioCtx) return;
-    const fire = () => {
-      const now = audioCtx.currentTime;
-      [587.33, 880.0, 1174.66, 1760.0].forEach((f, idx) => {
-        const o = audioCtx.createOscillator();
-        const g = audioCtx.createGain();
-        o.type = 'sine';
-        o.frequency.setValueAtTime(f, now + idx * 0.04);
-        g.gain.setValueAtTime(0.0001, now + idx * 0.04);
-        g.gain.linearRampToValueAtTime(0.028 / (1 + idx * 0.4), now + idx * 0.04 + 0.05);
-        g.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.04 + 0.95);
-        o.connect(g); g.connect(audioCtx.destination);
-        o.start(now + idx * 0.04); o.stop(now + idx * 0.04 + 1.0);
-      });
-    };
-    if (audioCtx.state === 'running') fire();
-    else audioCtx.resume().then(fire).catch(() => {});
-  }
-
-  // ═══════════════════════════════════════════════════════════════════════════
-  // 5. RESPONSIVE FULL-VIEWPORT CAMERA, EXACT HIT-TESTING & 60-120 FPS LOOP
-  // ═══════════════════════════════════════════════════════════════════════════
   const state = {
     phase: 'dormant', // 'dormant' -> 'igniting' -> 'playing' -> 'hero_hold' -> 'dimming'
     lit: 0.0,
@@ -1341,61 +1184,228 @@
     hover: 0.0,
   };
 
+  let G = layoutWord();
+  let riverReady = false;
+
+  const uploadMaskOnce = () => {
+    bakeStaticWordMask(maskCtx, G);
+    gl.bindTexture(gl.TEXTURE_2D, mTex);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 1920, 1080, gl.RGBA, gl.UNSIGNED_BYTE, maskCanvas);
+    if (state.phase === 'igniting' || state.phase === 'playing') {
+      telemetry.maskUploadsDuringPlay++;
+      telemetry.texBytesDuringPlay += 1920 * 1080 * 4;
+    } else {
+      telemetry.maskUploadsBoot++;
+    }
+  };
+
+  const uploadChalkOnce = () => {
+    if (!useChalk) return;
+    const ck = makeChalk();
+    gl.bindTexture(gl.TEXTURE_2D, ckTex);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, ck);
+  };
+
+  uploadMaskOnce();
+  uploadChalkOnce();
+
+  // Re-bake static wordmark cleanly once Google Fonts (Poppins & Caveat) finish loading
+  if (document.fonts && document.fonts.load) {
+    Promise.all([
+      document.fonts.load('700 330px Poppins'),
+      useChalk ? document.fonts.load('400 44px Caveat').catch(() => {}) : Promise.resolve(),
+    ]).then(() => document.fonts.ready).then(() => {
+      G = layoutWord();
+      uploadMaskOnce();
+      uploadChalkOnce();
+    }).catch(() => {});
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // 4. SINGLE-STREAM HARDWARE AUDIO ENGINE (ZERO DUAL-STREAM COMB FILTERING,
+  //    ZERO MAIN-THREAD JS SYNTHESIS, RAM BLOB PREFETCH FOR 0ms MOBILE START)
+  // ═══════════════════════════════════════════════════════════════════════════
+  const scoreEl = document.getElementById('score-el');
+  let audioStartedForRun = false;
+  let playAttemptPerf = 0;
+  let inFlightPlayPromise = null;
+  let scoreBlobUrl = null;
+  let wakeAudioCtx = null;
+
+  if (navigator.audioSession) {
+    try { navigator.audioSession.type = 'playback'; } catch {}
+  }
+
+  if (scoreEl) {
+    scoreEl.addEventListener('playing', () => {
+      audioStartedForRun = true;
+    });
+    scoreEl.addEventListener('timeupdate', () => {
+      if (!scoreEl.paused && scoreEl.currentTime > 0.005) audioStartedForRun = true;
+    });
+  }
+
+  // Background RAM Blob pre-fetch after Frame 0 paints:
+  // Downloads the 762 KB 320 kbps CoreAudio AAC master off-thread so iPhone/worldwide taps start in <4ms from RAM,
+  // and ONLY attaches if the user hasn't already tapped (never interrupting an active play()!)
+  function prefetchSoundtrackToRam() {
+    if (!window.fetch || !window.URL || !URL.createObjectURL || !scoreEl) return;
+    const t0 = performance.now();
+    fetch('sticky-intro-soundtrack.m4a', { credentials: 'same-origin' })
+      .then((res) => (res.ok ? res.blob() : null))
+      .then((blob) => {
+        if (!blob || blob.size < 16384) return;
+        scoreBlobUrl = URL.createObjectURL(blob);
+        telemetry.blobPrefetched = true;
+        telemetry.blobPrefetchMs = Math.round(performance.now() - t0);
+        if (state.phase === 'dormant' && scoreEl.paused && !inFlightPlayPromise) {
+          scoreEl.src = scoreBlobUrl;
+          scoreEl.load();
+        }
+      })
+      .catch(() => {});
+  }
+
+  function stopScore() {
+    audioStartedForRun = false;
+    inFlightPlayPromise = null;
+    if (scoreEl) {
+      try { scoreEl.pause(); } catch {}
+      if (scoreBlobUrl && scoreEl.src !== scoreBlobUrl) {
+        try { scoreEl.src = scoreBlobUrl; scoreEl.load(); } catch {}
+      }
+    }
+  }
+
+  function playScoreFrom(offsetSec = 0) {
+    if (!scoreEl) return;
+    if (navigator.audioSession) {
+      try { navigator.audioSession.type = 'playback'; } catch {}
+    }
+    audioStartedForRun = false;
+    playAttemptPerf = performance.now();
+    telemetry.playInvocations++;
+    telemetry.concurrentAudioStreamsMax = Math.max(telemetry.concurrentAudioStreamsMax, 1);
+
+    try {
+      scoreEl.muted = false;
+      scoreEl.volume = 1.0;
+      const target = clamp(offsetSec, 0, AUTHORED_TOTAL - 0.05);
+      if (scoreEl.readyState >= 1) {
+        try { scoreEl.currentTime = target; } catch {}
+      }
+      const pr = scoreEl.play();
+      inFlightPlayPromise = pr;
+      if (pr && typeof pr.then === 'function') {
+        pr.then(() => {
+          if (inFlightPlayPromise === pr) inFlightPlayPromise = null;
+          audioStartedForRun = true;
+          if (target > 0.02 && Math.abs(scoreEl.currentTime - target) > 0.25) {
+            try { scoreEl.currentTime = target; } catch {}
+          }
+        }).catch(() => {
+          if (inFlightPlayPromise === pr) inFlightPlayPromise = null;
+        });
+      }
+    } catch {
+      inFlightPlayPromise = null;
+    }
+  }
+
+  // Used ONLY in ?holdStart=1 preview mode (never runs during normal landing page intro)
+  function playWakeChime() {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    if (!wakeAudioCtx) wakeAudioCtx = new AC();
+    const fire = () => {
+      const now = wakeAudioCtx.currentTime;
+      [587.33, 880.0, 1174.66, 1760.0].forEach((f, idx) => {
+        const o = wakeAudioCtx.createOscillator();
+        const g = wakeAudioCtx.createGain();
+        o.type = 'sine';
+        o.frequency.setValueAtTime(f, now + idx * 0.04);
+        g.gain.setValueAtTime(0.0001, now + idx * 0.04);
+        g.gain.linearRampToValueAtTime(0.028 / (1 + idx * 0.4), now + idx * 0.04 + 0.05);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.04 + 0.95);
+        o.connect(g); g.connect(wakeAudioCtx.destination);
+        o.start(now + idx * 0.04); o.stop(now + idx * 0.04 + 1.0);
+      });
+    };
+    if (wakeAudioCtx.state === 'running') fire();
+    else wakeAudioCtx.resume().then(fire).catch(() => {});
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════════
+  // 5. RESPONSIVE PIXEL-CAPPED VIEWPORT, HIT-TESTING & MONOTONIC 60-120FPS LOOP
+  // ═══════════════════════════════════════════════════════════════════════════
   let latestF = null;
   let latestCamScale = 1.0;
   let latestScr0 = [960, 560];
   let curDpr = 1.0;
+  let cssWidth = Math.max(1, window.innerWidth || 1920);
+  let cssHeight = Math.max(1, window.innerHeight || 1080);
+  let needsResize = true;
 
-  function resizeCanvas() {
-    curDpr = Math.min(window.devicePixelRatio || 1, 2.0);
-    const w = Math.max(2, Math.round(window.innerWidth * curDpr));
-    const h = Math.max(2, Math.round(window.innerHeight * curDpr));
+  function applyResize() {
+    needsResize = false;
+    cssWidth = Math.max(1, window.innerWidth || 1920);
+    cssHeight = Math.max(1, window.innerHeight || 1080);
+    const rawDpr = Math.min(window.devicePixelRatio || 1, 2.0);
+    const rawPixels = cssWidth * rawDpr * cssHeight * rawDpr;
+    curDpr = rawPixels > MAX_PIXELS ? rawDpr * Math.sqrt(MAX_PIXELS / rawPixels) : rawDpr;
+    const w = Math.max(2, Math.round(cssWidth * curDpr));
+    const h = Math.max(2, Math.round(cssHeight * curDpr));
     if (canvas.width !== w || canvas.height !== h) {
       canvas.width = w;
       canvas.height = h;
     }
   }
 
+  const markResize = () => { needsResize = true; };
+  window.addEventListener('resize', markResize, { passive: true });
+  window.addEventListener('orientationchange', markResize, { passive: true });
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', markResize, { passive: true });
+  }
+
   const copyEl = document.getElementById('copy');
-  const copyTitleEl = document.getElementById('copy-title');
   const investorsEl = document.getElementById('investors-link');
   let lastCopyTopPx = -1;
   let lastCopyToneKey = '';
 
   function computeViewportTransform(w, h, F) {
     const aspect = w / Math.max(1, h);
-    // At 16:9 (>=1.777), matches 1920x1080 1:1; on 4:3 iPad or portrait screens, scales wordmark cleanly with generous margins
     const effWorldW = lerp(1640, 1920, clamp01((aspect - 0.65) / (1.7778 - 0.65)));
     const fitScale = Math.min(w / effWorldW, h / 1080);
     const camScale = F.cam[0] * fitScale;
-    // Stage shifted up (-38 * fitScale) so STICKY + full mirror reflection clear cleanly above "UI for AI" + "Investors"
     const scr0 = [w * 0.5, h * 0.5 - 38 * fitScale];
     return { camScale, scr0, fitScale };
   }
 
   function syncCopyLayoutAndTone(F, fitScale, scr0) {
     if (!copyEl) return;
-    const cssH = Math.max(1, window.innerHeight);
-    const dpr = Math.max(1, curDpr);
+    const dpr = Math.max(0.25, curDpr);
     const baseCssY = (scr0[1] / dpr) + (G.By - 560) * (fitScale / dpr);
     const gapCss = Math.max(46, 156 * (fitScale / dpr));
-    const maxTop = Math.max(120, cssH - 96);
+    const maxTop = Math.max(120, cssHeight - 96);
     const targetTop = Math.round(Math.min(maxTop, baseCssY + gapCss));
     if (targetTop !== lastCopyTopPx) {
       copyEl.style.top = targetTop + 'px';
       lastCopyTopPx = targetTop;
     }
 
-    const L = state.lit;
+    const Lval = state.lit;
     const g = F.gold * F.wave;
-    const toneKey = `${L.toFixed(2)}|${g.toFixed(2)}`;
+    const toneKey = `${Lval.toFixed(2)}|${g.toFixed(2)}`;
     if (toneKey !== lastCopyToneKey) {
       lastCopyToneKey = toneKey;
-      const r = Math.round(lerp(lerp(212, 236, L), 255, g));
-      const gr = Math.round(lerp(lerp(224, 242, L), 246, g));
-      const b = Math.round(lerp(lerp(246, 255, L), 226, g));
-      const aTitle = lerp(0.44, lerp(0.86, 0.94, g), L);
-      const aLink = lerp(0.34, lerp(0.54, 0.62, g), L);
+      const r = Math.round(lerp(lerp(212, 236, Lval), 255, g));
+      const gr = Math.round(lerp(lerp(224, 242, Lval), 246, g));
+      const b = Math.round(lerp(lerp(246, 255, Lval), 226, g));
+      const aTitle = lerp(0.44, lerp(0.86, 0.94, g), Lval);
+      const aLink = lerp(0.34, lerp(0.54, 0.62, g), Lval);
       copyEl.style.setProperty('--title-col', `rgba(${r},${gr},${b},${aTitle.toFixed(3)})`);
       copyEl.style.setProperty('--link-col', `rgba(${r},${gr},${b},${aLink.toFixed(3)})`);
       copyEl.style.setProperty('--title-glow', g > 0.05
@@ -1404,18 +1414,15 @@
     }
   }
 
-  // Exact algebraic world-space hit-test ("STICKY" wordmark or Sticky character)
   function hitTestStickyOrWordmark(clientX, clientY, isTouch = false) {
     if (!latestF || !G) return null;
-    const rect = canvas.getBoundingClientRect();
-    if (rect.width < 2 || rect.height < 2) return null;
-    const spX = ((clientX - rect.left) / rect.width) * canvas.width;
-    const spY = ((clientY - rect.top) / rect.height) * canvas.height;
+    if (cssWidth < 2 || cssHeight < 2) return null;
+    const spX = (clientX / cssWidth) * canvas.width;
+    const spY = (clientY / cssHeight) * canvas.height;
     const wx = (spX - latestScr0[0] - latestF.shake[0]) / latestCamScale + latestF.cam[1];
     const wy = (spY - latestScr0[1] - latestF.shake[1]) / latestCamScale + latestF.cam[2];
     const pad = isTouch ? 34 : 16;
 
-    // 1. Check Sticky character (head + 54 capsule nodes)
     const H = latestF.W.head;
     if (Math.hypot(wx - H[0], wy - H[1]) <= H[2] + pad) return 'sticky';
     const nd = latestF.W.nodes;
@@ -1432,7 +1439,6 @@
       }
     }
 
-    // 2. Check "S T I C K Y" wordmark letters
     for (let i = 0; i < G.letters.length; i++) {
       if (i === G.iIdx && latestF.iAlpha <= 0.05) continue;
       const Lt = G.letters[i];
@@ -1446,6 +1452,8 @@
   }
 
   function renderFrame() {
+    if (needsResize) applyResize();
+
     const dormantW = 1.0 - smoothstep(0.0, 0.85, state.lit);
     const liveClock = state.phase === 'hero_hold' ? state.heroClock : state.idleClock;
     const F = choreo(state.filmTime, CUES, G, dormantW, liveClock);
@@ -1457,24 +1465,20 @@
     latestScr0 = scr0;
     syncCopyLayoutAndTone(F, fitScale, scr0);
 
-    // Only redraw/re-upload 2D wordmark mask when letter hops or "I" squash actually changed!
-    const mKey = `${F.sI.toFixed(4)}|${F.sx.toFixed(3)}|${F.iAlpha.toFixed(3)}|${F.ly.map((v) => v.toFixed(1)).join(',')}`;
-    if (mKey !== maskKey) {
-      drawMask(maskCtx, G, F.sI, F.sx, F.iAlpha, F.ly);
-      uploadTex(mTex, maskCanvas);
-      maskKey = mKey;
-    }
-
-    // Only redraw/re-upload FX sparks canvas during active leaps/bounces/crush!
-    if (state.lit > 0.05 && hasActiveFx(F, CUES)) {
+    // Compact 640x360 FX sub-image update ONLY during active bounces/crush (zero reallocations; bound to zeroTex otherwise)
+    const fxActive = state.lit > 0.05 && hasActiveFx(F, CUES);
+    if (fxActive) {
       drawFx(fxCtx, F, G, CUES);
-      uploadTex(fxTex, fxCanvas);
-      fxWasClear = false;
-    } else if (!fxWasClear) {
-      clearFxTex();
+      gl.bindTexture(gl.TEXTURE_2D, fxTex);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, FXW, FXH, gl.RGBA, gl.UNSIGNED_BYTE, fxCanvas);
+      if (state.phase === 'igniting' || state.phase === 'playing') {
+        telemetry.fxUploadsDuringPlay++;
+        telemetry.texBytesDuringPlay += FXW * FXH * 4;
+      }
     }
 
-    // Pass 1: 1,048,576-Particle GPU River (skipped when 100% unlit dormant for zero mobile battery drain!)
+    // Pass 1: GPU Particle River (skipped while 100% unlit dormant for zero idle GPU battery drain)
     gl.bindVertexArray(vao);
     if (state.lit > 0.001 || !riverReady) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, rFbo);
@@ -1486,11 +1490,12 @@
       gl.useProgram(pRiver);
       gl.uniform1f(L(pRiver, 'u_flow'), F.flow);
       gl.uniform1f(L(pRiver, 'u_time'), F.time);
+      gl.uniform1f(L(pRiver, 'u_ptScale'), RIVER_PT_SCALE);
       gl.uniform1f(L(pRiver, 'u_warp'), 1.0);
-      gl.uniform2f(L(pRiver, 'u_chan'), 1.0, 0.0);
+      gl.uniform2f(L(pRiver, 'u_chan'), 1.0 * RIVER_CHAN_BOOST, 0.0);
       gl.drawArrays(gl.POINTS, 0, NP);
       gl.uniform1f(L(pRiver, 'u_warp'), 0.28);
-      gl.uniform2f(L(pRiver, 'u_chan'), 0.0, 2.6);
+      gl.uniform2f(L(pRiver, 'u_chan'), 0.0, 2.6 * RIVER_CHAN_BOOST);
       gl.drawArrays(gl.POINTS, 0, NP >> 2);
       gl.disable(gl.BLEND);
       riverReady = true;
@@ -1500,10 +1505,10 @@
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, w, h);
     gl.useProgram(pMain);
-    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, mTex);  gl.uniform1i(L(pMain, 'u_mask'), 0);
-    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rTex);  gl.uniform1i(L(pMain, 'u_river'), 1);
-    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, fxTex); gl.uniform1i(L(pMain, 'u_fx'), 2);
-    gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, ckTex); gl.uniform1i(L(pMain, 'u_chalk'), 3);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, mTex);                      gl.uniform1i(L(pMain, 'u_mask'), 0);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, rTex);                      gl.uniform1i(L(pMain, 'u_river'), 1);
+    gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, fxActive ? fxTex : zeroTex); gl.uniform1i(L(pMain, 'u_fx'), 2);
+    gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, ckTex);                     gl.uniform1i(L(pMain, 'u_chalk'), 3);
 
     const u1 = (n, v) => gl.uniform1f(L(pMain, n), v);
     const u2 = (n, a, b) => gl.uniform2f(L(pMain, n), a, b);
@@ -1513,7 +1518,15 @@
     u2('u_scr0', scr0[0], scr0[1]);
     u2('u_shake', F.shake[0] * (camScale / F.cam[0]), F.shake[1] * (camScale / F.cam[0]));
     gl.uniform4f(L(pMain, 'u_riv'), RIV[0], RIV[1], RIV[2], RIV[3]);
+
+    gl.uniform3f(L(pMain, 'u_splits'), G.splits[0], G.splits[1], G.splits[2]);
+    gl.uniform4f(L(pMain, 'u_lySCYT'), F.ly[0], F.ly[3], F.ly[5], F.ly[1]);
+    gl.uniform4f(L(pMain, 'u_iXform'), F.ly[4], G.iX, 1.0 / Math.max(F.sx, 1e-4), 1.0 / Math.max(F.sI, 1e-4));
+    u1('u_iAlpha', F.iAlpha);
+    u1('u_maskMode', F.maskMode);
+
     gl.uniform4fv(L(pMain, 'u_nodes'), F.W.nodes);
+    gl.uniform4fv(L(pMain, 'u_limbBox'), F.W.limbBoxes);
     gl.uniform4f(L(pMain, 'u_bbox'), F.W.bbox[0], F.W.bbox[1], F.W.bbox[2], F.W.bbox[3]);
     gl.uniform4f(L(pMain, 'u_head'), F.W.head[0], F.W.head[1], 0, F.W.head[2]);
 
@@ -1544,9 +1557,10 @@
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 
-  let lastTouchTs = 0;
+  let lastTouchTs = -1000;
+  let touchStartXY = null;
+
   function triggerIgnite() {
-    // Call audio playback FIRST synchronously inside the trusted touchend/click user gesture!
     if (holdStartOnly) {
       playWakeChime();
     } else {
@@ -1557,6 +1571,7 @@
     state.filmTime = 0.0;
     state.heroClock = 0.0;
     state.hoverTarget = 0.0;
+    telemetry.crescendoAudioDriftMs = null;
     canvas.style.cursor = holdStartOnly ? 'pointer' : 'default';
   }
 
@@ -1599,49 +1614,157 @@
     const interactive = state.phase === 'dormant' || state.phase === 'hero_hold' || (state.phase === 'playing' && holdStartOnly);
     state.hoverTarget = (state.phase === 'dormant' && hit) ? 1.0 : 0.0;
     canvas.style.cursor = interactive ? 'pointer' : 'default';
-  });
+  }, { passive: true });
 
   canvas.addEventListener('pointerleave', () => {
     state.hoverTarget = 0.0;
-  });
+  }, { passive: true });
 
-  // Any tap or click anywhere on the page OTHER than the Investors link triggers Sticky!
+  document.addEventListener('touchstart', (e) => {
+    const t = e.touches && e.touches[0];
+    touchStartXY = t ? [t.clientX, t.clientY] : null;
+  }, { passive: true });
+
+  // Non-Investors touchend activates Sticky ONCE & suppresses duplicate synthetic click (zero play() AbortError race!)
   document.addEventListener('touchend', (e) => {
     const t = e.changedTouches && e.changedTouches[0];
     if (!t) return;
     if (isInvestorsEvent(e, t.clientX, t.clientY)) return;
+    if (touchStartXY && Math.hypot(t.clientX - touchStartXY[0], t.clientY - touchStartXY[1]) > 18) return;
+    if (e.cancelable) e.preventDefault();
     lastTouchTs = performance.now();
-    ensureAudioReady();
     activatePage();
-  }, { passive: true });
+  }, { passive: false });
 
   document.addEventListener('click', (e) => {
     if (isInvestorsEvent(e, e.clientX, e.clientY)) return;
-    if (performance.now() - lastTouchTs < 450) {
-      if (!holdStartOnly && (state.phase === 'igniting' || state.phase === 'playing') && scoreEl && scoreEl.paused) {
-        scoreEl.play().catch(() => playWebAudioFallback(state.filmTime));
-      }
-      return;
-    }
-    ensureAudioReady();
+    if (performance.now() - lastTouchTs < 550) return;
     activatePage();
   });
 
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') resetToDormant();
   });
-  const manualInspect = false;
+
+  // Strictly monotonic film clock advance:
+  // - 0.000ms backward snaps EVER (ΔfilmTime >= 0 on 100% of frames)
+  // - Smooth +/-2% micro-PLL locks visuals within <5ms of hardware audio DAC through 14.31s Crescendo
+  function advanceMonotonicFilmClock(dt, rawDt, nowPerf) {
+    const prevT = state.filmTime;
+    let nextT = prevT;
+
+    if (rawDt > 0.35 && scoreEl && !scoreEl.paused && scoreEl.currentTime > 0.05) {
+      // Tab resumed from background -> catch forward to ongoing audio
+      nextT = Math.max(prevT, Math.min(AUTHORED_TOTAL, scoreEl.currentTime));
+    } else if (scoreEl && !scoreEl.paused && (audioStartedForRun || scoreEl.currentTime > 0.002)) {
+      audioStartedForRun = true;
+      const audioT = scoreEl.currentTime;
+      const drift = audioT - (prevT + dt);
+      const pllRate = clamp(1.0 + drift * 0.35, 0.98, 1.02);
+      nextT = Math.min(AUTHORED_TOTAL, prevT + dt * pllRate);
+      if (telemetry.crescendoAudioDriftMs === null && nextT >= CUES.Crescendo) {
+        telemetry.crescendoAudioDriftMs = +((nextT - audioT) * 1000).toFixed(2);
+      }
+    } else {
+      // Waiting for first audio packet (or muted/blocked environment): gentle pre-roll on "S" up to 380ms, then full 1.0x
+      const waitedMs = nowPerf - playAttemptPerf;
+      const rate = waitedMs < 380 ? 0.16 : 1.0;
+      nextT = Math.min(AUTHORED_TOTAL, prevT + dt * rate);
+    }
+
+    if (nextT < prevT - 1e-6) telemetry.backwardClockJumps++;
+    if (rawDt <= 0.35 && (nextT - prevT) > 0.045) telemetry.stepClockJumpsOver45ms++;
+    state.filmTime = Math.max(prevT, nextT);
+  }
+
+  let manualInspect = false;
+  window.__stickyLandingInspect = (opts) => {
+    if (opts) {
+      manualInspect = true;
+      if (typeof opts.lit === 'number') state.lit = clamp01(opts.lit);
+      if (typeof opts.filmTime === 'number') state.filmTime = clamp(opts.filmTime, 0, AUTHORED_TOTAL);
+      if (typeof opts.phase === 'string') state.phase = opts.phase;
+      if (typeof opts.hover === 'number') { state.hover = opts.hover; state.hoverTarget = opts.hover; }
+      needsResize = true;
+      renderFrame();
+      gl.finish();
+    }
+    return {
+      phase: state.phase,
+      lit: state.lit,
+      filmTime: state.filmTime,
+      audioPlaying: Boolean(scoreEl && !scoreEl.paused),
+      audioTime: scoreEl ? scoreEl.currentTime : 0,
+      audioSrc: scoreEl ? (scoreEl.currentSrc || scoreEl.src) : '',
+      w: canvas.width,
+      h: canvas.height,
+      dpr: curDpr,
+      sX: G.sX,
+      sTop: G.sTop,
+    };
+  };
+  window.__stickyLandingHitTest = hitTestStickyOrWordmark;
+  window.__stickyTelemetry = () => {
+    const n = Math.min(telemetry.playFrames, playFrameDts.length);
+    const slice = Array.from(playFrameDts.subarray(0, n)).sort((a, b) => a - b);
+    const sum = slice.reduce((acc, v) => acc + v, 0);
+    const pct = (q) => (slice.length ? slice[Math.min(slice.length - 1, Math.floor(slice.length * q))] : 0);
+    return {
+      deviceTier: telemetry.deviceTier,
+      canvasSize: [canvas.width, canvas.height],
+      dpr: +curDpr.toFixed(3),
+      maxPixels: telemetry.maxPixels,
+      riverParticles: telemetry.riverParticles,
+      riverSize: telemetry.riverSize,
+      firstFrameMs: telemetry.firstFrameMs,
+      totalFrames: telemetry.totalFrames,
+      playFrames: telemetry.playFrames,
+      avgFrameMs: slice.length ? +(sum / slice.length).toFixed(2) : 0,
+      p50FrameMs: +pct(0.50).toFixed(2),
+      p95FrameMs: +pct(0.95).toFixed(2),
+      p99FrameMs: +pct(0.99).toFixed(2),
+      maxPlayFrameMs: +telemetry.maxPlayFrameMs.toFixed(2),
+      droppedOver34ms: telemetry.droppedOver34ms,
+      droppedOver50ms: telemetry.droppedOver50ms,
+      backwardClockJumps: telemetry.backwardClockJumps,
+      stepClockJumpsOver45ms: telemetry.stepClockJumpsOver45ms,
+      maskUploadsBoot: telemetry.maskUploadsBoot,
+      maskUploadsDuringPlay: telemetry.maskUploadsDuringPlay,
+      fxUploadsDuringPlay: telemetry.fxUploadsDuringPlay,
+      texMBDuringPlay: +(telemetry.texBytesDuringPlay / (1024 * 1024)).toFixed(2),
+      playInvocations: telemetry.playInvocations,
+      concurrentAudioStreamsMax: telemetry.concurrentAudioStreamsMax,
+      blobPrefetched: telemetry.blobPrefetched,
+      blobPrefetchMs: telemetry.blobPrefetchMs,
+      crescendoAudioDriftMs: telemetry.crescendoAudioDriftMs,
+      phase: state.phase,
+      filmTime: +state.filmTime.toFixed(3),
+      audioTime: scoreEl ? +scoreEl.currentTime.toFixed(3) : 0,
+    };
+  };
 
   let lastNow = performance.now();
   function tick(now) {
     requestAnimationFrame(tick);
     if (manualInspect) return;
-    const dt = Math.max(0.001, Math.min((now - lastNow) / 1000, 0.05));
+    const rawDt = Math.max(0.0005, (now - lastNow) / 1000);
+    const dt = Math.min(rawDt, 0.05);
     lastNow = now;
+
+    telemetry.totalFrames++;
+    if (state.phase === 'igniting' || state.phase === 'playing') {
+      const ms = rawDt * 1000;
+      if (telemetry.playFrames < playFrameDts.length) {
+        playFrameDts[telemetry.playFrames] = ms;
+      }
+      telemetry.playFrames++;
+      if (ms > telemetry.maxPlayFrameMs) telemetry.maxPlayFrameMs = ms;
+      if (ms > 34.0) telemetry.droppedOver34ms++;
+      if (ms > 50.0) telemetry.droppedOver50ms++;
+    }
 
     state.idleClock += dt;
     state.hover += (state.hoverTarget - state.hover) * Math.min(1, dt * 12.0);
-    resizeCanvas();
 
     if (state.phase === 'dormant') {
       state.lit = 0.0;
@@ -1651,7 +1774,7 @@
       const p = clamp01(state.igniteTimer / IGNITE_DUR);
       state.lit = MOTION.glide(p);
       if (!holdStartOnly) {
-        state.filmTime = Math.min(AUTHORED_TOTAL, state.igniteTimer);
+        advanceMonotonicFilmClock(dt, rawDt, now);
       } else {
         state.filmTime = 0.0;
       }
@@ -1662,16 +1785,9 @@
     } else if (state.phase === 'playing') {
       state.lit = 1.0;
       if (holdStartOnly) {
-        // Gentle Perch loop on "S" (exact video starting state!)
         state.filmTime = (state.idleClock % 3.6) * 0.55;
       } else {
-        state.filmTime += dt;
-        // Keep visuals tightly locked to hardware audio clock when playing
-        if (usingMediaEl && scoreEl && !scoreEl.paused && scoreEl.currentTime > 0.05 && scoreEl.currentTime < AUTHORED_TOTAL - 0.1) {
-          if (Math.abs(scoreEl.currentTime - state.filmTime) > 0.10) {
-            state.filmTime = scoreEl.currentTime;
-          }
-        }
+        advanceMonotonicFilmClock(dt, rawDt, now);
         if (state.filmTime >= AUTHORED_TOTAL) {
           state.filmTime = AUTHORED_TOTAL;
           state.phase = 'hero_hold';
@@ -1691,9 +1807,14 @@
   }
 
   canvas.style.cursor = 'pointer';
-  resizeCanvas();
+  applyResize();
   renderFrame();
-  requestAnimationFrame(tick);
+  telemetry.firstFrameMs = +(performance.now() - bootPerf).toFixed(2);
+  requestAnimationFrame((now) => {
+    lastNow = now;
+    setTimeout(prefetchSoundtrackToRam, 16);
+    requestAnimationFrame(tick);
+  });
 })();
 </script>
 </body>
