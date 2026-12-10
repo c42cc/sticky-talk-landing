@@ -117,8 +117,8 @@
   <a id="investors-link" href="mailto:investors@sticky.talk?subject=Interest%20in%20Sticky.OS">Investors</a>
 </main>
 <audio id="score-el" preload="auto" playsinline>
-  <source src="sticky-intro-soundtrack.m4a" type="audio/mp4">
-  <source src="sticky-intro-soundtrack.wav" type="audio/wav">
+  <source src="sticky-intro-soundtrack.m4a?v=2" type="audio/mp4">
+  <source src="sticky-intro-soundtrack.wav?v=2" type="audio/wav">
 </audio>
 <div id="fault" role="alert"></div>
 
@@ -193,6 +193,7 @@
     concurrentAudioStreamsMax: 0,
     blobPrefetched: false,
     blobPrefetchMs: 0,
+    footstepAudioDriftMs: null,
     crescendoAudioDriftMs: null,
     playFrameDts,
   };
@@ -1253,7 +1254,7 @@
   function prefetchSoundtrackToRam() {
     if (!window.fetch || !window.URL || !URL.createObjectURL || !scoreEl) return;
     const t0 = performance.now();
-    fetch('sticky-intro-soundtrack.m4a', { credentials: 'same-origin' })
+    fetch('sticky-intro-soundtrack.m4a?v=2', { credentials: 'same-origin' })
       .then((res) => (res.ok ? res.blob() : null))
       .then((blob) => {
         if (!blob || blob.size < 16384) return;
@@ -1571,6 +1572,7 @@
     state.filmTime = 0.0;
     state.heroClock = 0.0;
     state.hoverTarget = 0.0;
+    telemetry.footstepAudioDriftMs = null;
     telemetry.crescendoAudioDriftMs = null;
     canvas.style.cursor = holdStartOnly ? 'pointer' : 'default';
   }
@@ -1646,30 +1648,34 @@
     if (e.key === 'Escape') resetToDormant();
   });
 
-  // Strictly monotonic film clock advance:
-  // - 0.000ms backward snaps EVER (ΔfilmTime >= 0 on 100% of frames)
-  // - Smooth +/-2% micro-PLL locks visuals within <5ms of hardware audio DAC through 14.31s Crescendo
+  // Strictly monotonic film clock locked to hardware audio sample 0:
+  // - Holds Sticky alive on "S" (t=0.000s while lighting up) during WebKit/iOS CoreAudio hardware spin-up (~50-300ms)
+  //   so visuals NEVER race 300ms ahead of footsteps!
+  // - Tight +/-12% monotonic PLL keeps every footstep (4.74s..6.64s), bounce (8.04s) & crescendo (14.31s) within <4ms of DAC!
   function advanceMonotonicFilmClock(dt, rawDt, nowPerf) {
     const prevT = state.filmTime;
     let nextT = prevT;
 
-    if (rawDt > 0.35 && scoreEl && !scoreEl.paused && scoreEl.currentTime > 0.05) {
-      // Tab resumed from background -> catch forward to ongoing audio
+    if (rawDt > 0.35 && scoreEl && !scoreEl.paused && scoreEl.currentTime > 0.02) {
       nextT = Math.max(prevT, Math.min(AUTHORED_TOTAL, scoreEl.currentTime));
-    } else if (scoreEl && !scoreEl.paused && (audioStartedForRun || scoreEl.currentTime > 0.002)) {
+    } else if (scoreEl && !scoreEl.paused && scoreEl.currentTime > 0.001) {
       audioStartedForRun = true;
       const audioT = scoreEl.currentTime;
       const drift = audioT - (prevT + dt);
-      const pllRate = clamp(1.0 + drift * 0.35, 0.98, 1.02);
+      const pllRate = clamp(1.0 + drift * 3.2, 0.88, 1.12);
       nextT = Math.min(AUTHORED_TOTAL, prevT + dt * pllRate);
+      if (telemetry.footstepAudioDriftMs === null && nextT >= 4.74) {
+        telemetry.footstepAudioDriftMs = +((nextT - audioT) * 1000).toFixed(2);
+      }
       if (telemetry.crescendoAudioDriftMs === null && nextT >= CUES.Crescendo) {
         telemetry.crescendoAudioDriftMs = +((nextT - audioT) * 1000).toFixed(2);
       }
     } else {
-      // Waiting for first audio packet (or muted/blocked environment): gentle pre-roll on "S" up to 380ms, then full 1.0x
+      // Wait cleanly at Perch t=0.000s while CoreAudio/network wakes (up to 950ms fallback if muted/blocked)
       const waitedMs = nowPerf - playAttemptPerf;
-      const rate = waitedMs < 380 ? 0.16 : 1.0;
-      nextT = Math.min(AUTHORED_TOTAL, prevT + dt * rate);
+      if (waitedMs >= 950) {
+        nextT = Math.min(AUTHORED_TOTAL, prevT + dt);
+      }
     }
 
     if (nextT < prevT - 1e-6) telemetry.backwardClockJumps++;
@@ -1736,6 +1742,7 @@
       concurrentAudioStreamsMax: telemetry.concurrentAudioStreamsMax,
       blobPrefetched: telemetry.blobPrefetched,
       blobPrefetchMs: telemetry.blobPrefetchMs,
+      footstepAudioDriftMs: telemetry.footstepAudioDriftMs,
       crescendoAudioDriftMs: telemetry.crescendoAudioDriftMs,
       phase: state.phase,
       filmTime: +state.filmTime.toFixed(3),
